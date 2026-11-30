@@ -15,6 +15,10 @@
 直接调真实的 `LiveGlass._settings_paint`，再量每个 text item 的 bbox。窗口按最窄
 （`MIN_W=480` → 卡片 456px）算：最窄放得下，宽了自然更放得下。
 
+2026-11-30 加「指针」行时补了一条：`SETTINGS_ROWS` 第一次出现带点键
+（`pointer.enabled`），而 `_settings_value` 原来只做平铺 `data.get(key)` —— 不补点路径的话，
+行会永远显示默认值、点开后在内存里翻面、重开卡片又变回去。这里同时守读和写。
+
 不读写 `~/.dsh`（DSH_VIDEO_CACHE_DIR 指到临时目录）；不碰鼠标、不弹窗。
 
 跑法：python scripts/check-settings-card.py   （exit 0 = 全过；2 = 没有 Tk）
@@ -281,6 +285,47 @@ def test_write_retry(tmp):
         root.destroy()
 
 
+def test_pointer_row(tmp):
+    """「指针」行要读到 `pointer.enabled` 的真值，点一下要写回（2026-11-30）。
+
+    这行第一次把带点键放进 `SETTINGS_ROWS`。要坏得出来的两种：
+    - 读只认平铺键：配置里开着也显示「关/默认」，点完重画又弹回默认（B/C 反着验）；
+    - 写没写进嵌套：点了「开」只改内存，`pointerEnabled()` 那边永远读不到（C 看落盘）。
+    """
+    def _row(rows):
+        hit = [r for r in rows
+               if r.get('kind') == 'setting' and r['row'][0] == 'pointer.enabled']
+        assert len(hit) == 1, '设置卡里没有 pointer.enabled 行'
+        return hit[0]
+
+    # A. 配置里开着：显示「开」，且点得到
+    root, _c, _w, st, _calls = paint(tmp, None, extra={'pointer': {'enabled': True}})
+    try:
+        row = _row(st['rows'])
+        assert row['value'] is True, 'pointer.enabled=true 显示成了 %r' % (row['value'],)
+        assert any(h[2] is row for h in st['hits']), '指针行点不到'
+    finally:
+        root.destroy()
+
+    # B. 没配：显示默认「关」
+    root, _c, _w, st, _calls = paint(tmp, None)
+    try:
+        assert _row(st['rows'])['value'] is False, '没配时没显示默认「关」'
+    finally:
+        root.destroy()
+
+    # C. 点一下：写进 JSON 的 pointer.enabled，重画后仍是「开」
+    root, _c, w, st, _calls = paint(tmp, None)
+    try:
+        w.__class__._settings_cycle(w, _row(st['rows']))
+        data = json.loads((tmp / 'see-now.json').read_text(encoding='utf-8'))
+        assert data.get('pointer', {}).get('enabled') is True, (
+            '点「开」没写进 pointer.enabled: %r' % (data,))
+        assert _row(st['rows'])['value'] is True, '点完重画又显示成「关」'
+    finally:
+        root.destroy()
+
+
 def test_dialog_owner(tmp):
     """弹窗的 Win32 owner 必须真的设到主窗上 —— 统一「弹窗跟随保持置顶」的前提。
 
@@ -361,6 +406,7 @@ def main():
             test_drag_and_repaint(tmp)
             test_saved_offset(tmp)
             test_write_retry(tmp)
+            test_pointer_row(tmp)
             test_dialog_owner(tmp)
     except Exception as exc:  # noqa: BLE001
         if 'Tcl' in repr(exc) or 'display' in repr(exc):

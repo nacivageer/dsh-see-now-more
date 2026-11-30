@@ -9387,6 +9387,12 @@ class LiveGlass:
         ("keepOnTop", "保持置顶", (True, False), {True: "开", False: "关"}, True,
          {True: "窗总在最前面，不会被别的窗口压住",
           False: "别的窗口可以盖住它（不必再折叠腾地方）"}),
+        # 「指针」和「屏幕读取」同属用户侧安全闸：会往屏幕上画东西并阻塞一次调用，
+        # 模型自己打不开，只能在这张卡上开（`write-guard` 第一条）。默认关，点开即生效
+        # —— 宿主 `pointerEnabled()` 每次调用现读 see-now.json，不用重启。2026-11-30 格要的。
+        ("pointer.enabled", "指针", (True, False), {True: "开", False: "关"}, False,
+         {True: "屏幕上画圈、等你点（「指给我看」）",
+          False: "关掉后一律拒绝；模型自己打不开"}),
         ("defaultPace", "节奏", ("calm", "normal", "dense", "game-economic"),
          {"calm": "省", "normal": "常规", "dense": "密", "game-economic": "游戏"}, "normal"),
         ("quality", "清晰度", ("low", "standard", "high", "ultra"),
@@ -9488,7 +9494,16 @@ class LiveGlass:
     def _settings_value(self, row, data: dict):
         # 第 6 项（每档小字）只在画的时候用，取值只看前五项
         key, _label, options, _names, default = row[:5]
-        cur = data.get(key, default)
+        # 支持 "pointer.enabled" 这种点路径：写盘那边一直支持（`_settings_write`），
+        # 读这边以前只认平铺键 —— 带点的行会永远显示默认值，点了才在内存里翻面，
+        # 重开卡片又变回去（2026-11-30 加「指针」行时补的）。
+        cur = data
+        for part in key.split("."):
+            cur = cur.get(part) if isinstance(cur, dict) else None
+            if cur is None:
+                break
+        if cur is None:
+            cur = default
         return cur if cur in options else default
 
     def _settings_offset_saved(self):
@@ -9612,7 +9627,7 @@ class LiveGlass:
         rows.append({"kind": "hint", "text": "以下选项存进 see-now.json", "h": 24})
         rows.append({"kind": "hint",
                      "text": "屏幕读取 / 关窗后 / 折叠气泡：即时生效", "h": 24})
-        rows.append({"kind": "hint", "text": "保持置顶：即时生效", "h": 24})
+        rows.append({"kind": "hint", "text": "保持置顶 / 指针：即时生效", "h": 24})
         rows.append({"kind": "hint", "text": "其余选项：重启 DSH 后生效", "h": 24})
         rows.append({"kind": "sep", "h": 8})
         for row in self.SETTINGS_ROWS:
