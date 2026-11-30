@@ -273,5 +273,6 @@ test('schema：`for` 只认 text，且没有把预算撑破', () => {
   assert.deepEqual(spec.parameters.for.enum, ['text']);
   assert.match(spec.parameters.for.description, /字幕/);
   const size = JSON.stringify({ name: spec.name, description: spec.description, parameters: spec.parameters }).length;
-  assert.ok(size <= 7500, `schema ${size} 超过 7500（加 for 要同笔删够）`);
+  // 预算同 test/tool-spec.test.mjs 的 SPEC_BUDGET_CHARS（2026-11-30 起 9,000）。
+  assert.ok(size <= 9000, `schema ${size} 超过 9000（加 for 要同笔删够）`);
 });
