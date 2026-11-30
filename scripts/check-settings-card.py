@@ -383,6 +383,18 @@ def test_dialog_round_source():
         assert 'bg=KEY' in body, '%s 的窗口 / Canvas 底色不是 KEY，抠不干净' % fn
 
 
+def test_viewer_round_source():
+    """看图窗 2026-11-30 也改成圆角面板了（以前是矩形 + 纯黑底 + 裸图标）。
+
+    别退回直角：`_show_viewer` 要抠角、`_viewer_chrome` 要画圆角底板（vboard）。
+    """
+    src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+    body = src[src.index('def _show_viewer'):src.index('def _viewer_chrome')]
+    assert 'attributes("-transparentcolor", KEY)' in body, '看图窗没抠圆角'
+    chrome = src[src.index('def _viewer_chrome'):src.index('def _viewer_btn_layout')]
+    assert 'VIEW_RADIUS' in chrome and 'vboard' in chrome, '看图窗没有圆角底板'
+
+
 def test_dialog_owner(tmp):
     """弹窗的 Win32 owner 必须真的设到主窗上 —— 统一「弹窗跟随保持置顶」的前提。
 
@@ -467,6 +479,7 @@ def main():
             test_round_corners_source()
             test_header_style_source()
             test_dialog_round_source()
+            test_viewer_round_source()
             test_dialog_owner(tmp)
     except Exception as exc:  # noqa: BLE001
         if 'Tcl' in repr(exc) or 'display' in repr(exc):

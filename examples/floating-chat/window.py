@@ -1193,6 +1193,17 @@ class LiveGlass:
                     sid0 = "session-debug"
                 self._show_delete_confirm(sid0)
             self.root.after(1500, _dbg_delete)
+        if os.environ.get("DSH_SEE_VIEW_OPEN"):
+            # 调试入口：DSH_SEE_VIEW_OPEN=<图片路径> 直接开看图窗（验排版用，2026-11-30）
+            def _dbg_view():
+                try:
+                    path = os.environ["DSH_SEE_VIEW_OPEN"]
+                    img = Image.open(path)
+                    img.load()
+                    self._show_viewer(img, path)
+                except Exception as exc:
+                    print("[viewer-dbg] failed:", repr(exc), flush=True)
+            self.root.after(1500, _dbg_view)
         self.root.after(250, self._poll_chat)
         self.root.after(1200, self._keep_on_top)
         if SNAPSHOT:
@@ -9242,6 +9253,8 @@ class LiveGlass:
     VIEW_BTN_GAP = 30        # 100% 与 ↓ 之间额外拉开，别让人看成「这张图已下载完」
     VIEW_MAX = 0.92          # 最多占虚拟桌面的比例
     VIEW_MIN_W = 560         # 窗口最窄：五颗按钮 + 一段文件名都放得下
+    VIEW_PAD = 10            # 图片区离面板边缘的内衬（2026-11-30 统一圆角面板）
+    VIEW_RADIUS = 18         # 面板圆角
 
     def _open_image(self, src: str) -> None:
         """打开一张图的原尺寸预览。同一时间只留一个窗，重复点就是换图。"""
@@ -11108,23 +11121,29 @@ class LiveGlass:
         self._close_viewer()
         iw, ih = img.size
         title_h = self.VIEW_TOP
-        avail_w = max(200.0, self._vw * self.VIEW_MAX - 8)
-        avail_h = max(160.0, self._vh * self.VIEW_MAX - title_h - 8)
+        pad = self.VIEW_PAD
+        # 内衬要算进窗口尺寸：图片可用区 = 窗口宽 - 2*pad、窗口高 - title_h - pad
+        avail_w = max(200.0, self._vw * self.VIEW_MAX - 8 - 2 * pad)
+        avail_h = max(160.0, self._vh * self.VIEW_MAX - title_h - 8 - pad)
         fit = min(1.0, avail_w / max(1, iw), avail_h / max(1, ih))
         dw, dh = max(1, round(iw * fit)), max(1, round(ih * fit))
-        w = int(min(avail_w, max(dw, self.VIEW_MIN_W)))
-        h = int(title_h + min(avail_h, max(dh, 120)))
+        w = int(min(avail_w + 2 * pad, max(dw + 2 * pad, self.VIEW_MIN_W)))
+        h = int(title_h + min(avail_h + pad, max(dh, 120) + pad))
         x, y = place_dialog(self._x, self._y, self._geo.width, self._geo.height,
                            w, h, (self._vx, self._vy, self._vw, self._vh),
                            margin=0, y_div=2)
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
-        # 看图窗是**矩形**（顶栏通栏、图片铺满），没有圆角面板 —— 不参加抠角那一套，
-        # 否则图片没铺满时四周的黑底会变成透明，看着像图浮在桌面上。
-        win.configure(bg="#000000")
+        # 圆角面板（2026-11-30 和设置卡 / 弹窗统一）：KEY 底色 + 抠角。图片区有 10px 内衬，
+        # 照片不会被圆角裁到；面板外那点 KEY 像素透明、点不到。
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
         self._dialogs_topmost(win)
         win.geometry(f"{w}x{h}+{x}+{y}")
-        canvas = tk.Canvas(win, bg="#000000", highlightthickness=0, bd=0,
+        canvas = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0,
                            width=w, height=h)
         canvas.pack(fill="both", expand=True)
         self._viewer = {"win": win, "canvas": canvas, "photo": None, "img": img,
@@ -11141,6 +11160,7 @@ class LiveGlass:
         canvas.bind("<ButtonRelease-1>", self._viewer_release)
         canvas.bind("<MouseWheel>", self._viewer_wheel)
         canvas.bind("<Double-Button-1>", self._viewer_double)
+        canvas.bind("<Leave>", self._viewer_leave)
         win.bind("<Escape>", lambda _e: self._close_viewer())
         try:
             win.focus_force()
@@ -11153,41 +11173,61 @@ class LiveGlass:
             pass
 
     def _viewer_chrome(self) -> None:
-        """顶栏：标题 + 左侧 100% / 下载 / 收起 / 最大化 / 关闭 五颗图标按钮。
+        """面板 + 顶栏：圆角边框、标题、100% / 下载 / 收起 / 最大化 / 关闭。
 
-        图标不是字体字符 —— 都是 PIL 超采样画好再缩小的位图（14×14），
-        所以描边是抗锯齿的、五个按钮同一套粗细和颜色，看起来是一套 UI 而不是
-        「从键盘上抠几个符号」（2026-11-06 用户要求）。
+        2026-11-30 和悬浮窗 / 设置卡统一：圆角面板 + 1px 边、图片区 10px 内衬；
+        按钮加 hover 胶囊底（之前 `"hover": None` 根本没用上，裸图标没有反馈）。
+        图标仍是 PIL 超采样画的（28×28 基准），描边 / 颜色同一套。
         """
         v = getattr(self, "_viewer", None)
         if not v:
             return
-        c, w = v["canvas"], v["w"]
+        c, w, h = v["canvas"], v["w"], v["h"]
         top = v["title_h"]
+        pad = self.VIEW_PAD
         c.delete("chrome")
-        c.create_rectangle(0, 0, w, top, fill="#0b0f16", outline="",
-                           tags=("chrome",))
-        c.create_line(0, top - 0.5, w, top - 0.5, fill="#1d2735",
-                      tags=("chrome",))
+        c.delete("vboard")
+        # 底板：圆角面板 + 1px 边。角落的 KEY 像素由 -transparentcolor 抠掉。
+        c.create_polygon(self._rounded_points(1, 1, w - 1, h - 1, self.VIEW_RADIUS, 10),
+                         fill="#0b0f16", outline="#3a4759", width=1, smooth=True,
+                         tags=("vboard",))
+        # 图片区：内衬 + 1px 细边；收起态（只剩顶栏）不画
+        if h > top + pad * 2:
+            c.create_rectangle(pad, top + 0.5, w - pad, h - pad,
+                               fill="#05080c", outline="#1d2735",
+                               tags=("vboard",))
+        # 顶栏分隔线（22px 留白和设置卡同款）
+        c.create_line(22, top, w - 22, top, fill="#1d2735", tags=("chrome",))
         # 从左到右：100% ↓ — □ ✕（2026-11-06 用户要求）
-        # 尺寸：标题条 68、按钮图标 28、槽位 68（判定范围同步 ×2）；
-        # 窗口窄了按比例缩（下界 40），很窄时先摘掉 100%（双击也能复位）。
+        # 尺寸：标题条 68、按钮图标 28、槽位 68（判定范围同步 ×2）。
         keys, slot, gap = self._viewer_btn_layout(w)
         n = len(keys)
         icon = max(14, min(28, slot - 12))
-        f100 = max(11, round(18 * slot / 68))
+        f100 = max(11, round(15 * slot / 68))
         btns = {}
+        hover = v.get("hover")
         for i, key in enumerate(keys):
             cx = w - slot * (n - i) + slot // 2 - (gap if key == "100" else 0)
             btns[key] = (cx - slot // 2, 0, cx + slot // 2, top)
             if key == "100":
-                c.create_text(cx, top / 2, text="100%", anchor="center",
-                              fill="#cfd9e6",
-                              font=self.fonts.spec(f100), tags=("chrome",))
-            else:
-                c.create_image(cx, top / 2,
-                               image=self._viewer_icon_photo(key, icon),
-                               tags=("chrome",))
+                # 文字按钮：常驻浅胶囊，hover 再亮一档
+                c.create_polygon(
+                    self._rounded_points(cx - 32, top / 2 - 16,
+                                         cx + 32, top / 2 + 16, 8, 6),
+                    fill=("#1c2b3d" if hover == key else "#121b26"),
+                    outline="", smooth=True, tags=("chrome",))
+                c.create_text(cx, top / 2, text=f"{int(round(v['scale'] * 100))}%",
+                              anchor="center", fill="#cfd9e6",
+                              font=self.fonts.spec(f100), tags=("chrome", "vzoom"))
+                continue
+            if hover == key:
+                c.create_polygon(
+                    self._rounded_points(cx - 24, top / 2 - 22,
+                                         cx + 24, top / 2 + 22, 10, 6),
+                    fill="#16202c", outline="", smooth=True, tags=("chrome",))
+            c.create_image(cx, top / 2,
+                           image=self._viewer_icon_photo(key, icon),
+                           tags=("chrome",))
         # 缩放标签与窗口按钮之间一条细分隔线（落在加宽的那段空隙里）
         if gap:
             sx = w - slot * 4 - gap / 2
@@ -11195,6 +11235,8 @@ class LiveGlass:
                           width=1, tags=("chrome",))
         v["btns"] = btns
         self._viewer_title()
+        # 底板压到最下、顶栏浮在最上；图片在 render 里插到两者之间
+        c.tag_lower("vboard")
         c.tag_raise("chrome")
 
     def _viewer_btn_layout(self, w: int):
@@ -11269,32 +11311,38 @@ class LiveGlass:
         iw, ih = v["img"].size
         name = os.path.basename(v["src"].split("?")[0].rstrip("/")) or "图片"
         keys, slot, gap = self._viewer_btn_layout(v["w"])
-        avail = max(24, v["w"] - (len(keys) * slot + gap) - 44)
+        avail = max(24, v["w"] - (len(keys) * slot + gap) - 24 - 12)
         pct = int(round(v["scale"] * 100))
         if v.get("mini"):
             head, info = name, " · 已收起 —— 点这条还原"
         elif avail >= 300:
-            head, info = name, f" · {iw}×{ih} · {pct}%"
+            head, info = name, f" · {iw}×{ih}"
         else:
-            # 窄窗先把「宽×高」让给文件名，只留百分比
-            head, info = name, f" · {pct}%"
-        # 字号跟着可用宽度走：窄窗再用 22pt，一行只放得下三四个字（2026-11-06 实测）
+            # 窄窗只留文件名；缩放百分比在右边那颗按钮上（2026-11-30 去重）
+            head, info = name, ""
+        # 字号跟着可用宽度走：窄窗还用 18pt，一行只放得下三四个字（2026-11-06 实测）
+        # 2026-11-30：文件名 18 加粗（原 22，比设置卡标题还大）、信息 11 灰，层级拉平。
         if avail >= 420:
-            fh, fi = self.fonts.get(22, True), self.fonts.get(18)
+            fh, fi = self.fonts.get(18, True), self.fonts.get(11)
         elif avail >= 300:
-            fh, fi = self.fonts.get(18, True), self.fonts.get(16)
+            fh, fi = self.fonts.get(15, True), self.fonts.get(11)
         else:
-            fh, fi = self.fonts.get(15, True), self.fonts.get(13)
+            fh, fi = self.fonts.get(13, True), self.fonts.get(10)
         if fh.measure(head) + fi.measure(info) > avail:
             head = self._fit_text(fh, head, max(50, avail - min(fi.measure(info), avail // 2)))
             info = self._fit_text(fi, info, max(30, avail - fh.measure(head)))
-        left = 32                          # 左边留白（2026-11-06 用户要求）
+        left = 24                          # 左边留白（2026-11-30 和设置卡统一）
         c.delete("vtitle")
         c.create_text(left, v["title_h"] / 2, text=head, anchor="w",
                       fill="#ffffff", font=fh, tags=("chrome", "vtitle"))
         c.create_text(left + fh.measure(head), v["title_h"] / 2, text=info,
                       anchor="w", fill="#9fb0c8", font=fi,
                       tags=("chrome", "vtitle"))
+        # 右边那颗百分比按钮显示**当前**缩放（点它回 100%）——标题里不再重复一遍
+        try:
+            c.itemconfigure("vzoom", text=f"{pct}%")
+        except Exception:
+            pass
 
     def _viewer_flash(self, text: str, ms: int = 2500) -> None:
         """顶栏临时顶一句提示（保存成功/失败），几秒后恢复。"""
@@ -11303,7 +11351,7 @@ class LiveGlass:
             return
         c = v["canvas"]
         c.delete("vflash")
-        c.create_text(14, v["title_h"] / 2, text=text, anchor="w",
+        c.create_text(24, v["title_h"] / 2, text=text, anchor="w",
                       fill="#9fe0a8", font=self.fonts.get(18),
                       tags=("chrome", "vflash"))
         c.itemconfigure("vtitle", state="hidden")
@@ -11385,8 +11433,9 @@ class LiveGlass:
             x, y, w, h = l, t, r - l, b - t
             v["maxed"] = True
             iw, ih = v["img"].size
-            v["fit"] = min(1.0, max(1.0, w - 16) / iw,
-                           max(1.0, h - v["title_h"] - 16) / ih)
+            pad = self.VIEW_PAD
+            v["fit"] = min(1.0, max(1.0, w - 2 * pad) / iw,
+                           max(1.0, h - v["title_h"] - pad) / ih)
             v["scale"] = v["fit"]
             v["ox"] = v["oy"] = 0.0
         v["w"], v["h"] = max(200, int(w)), max(120, int(h))
@@ -11430,17 +11479,24 @@ class LiveGlass:
             return
         self._viewer_flash(f"已保存：{os.path.basename(path)}")
 
+    def _viewer_area(self) -> tuple:
+        """图片可用区 (x0, y0, x1, y1)：圆角面板内衬以内（2026-11-30）。"""
+        v = self._viewer
+        p = self.VIEW_PAD
+        return p, v["title_h"], v["w"] - p, v["h"] - p
+
     def _viewer_clamp(self) -> None:
-        """图片比窗口小就居中；大就把偏移钳住，别拖到只剩一条边。"""
+        """图片比可用区小就居中；大就把偏移钳住，别拖到只剩一条边。"""
         v = self._viewer
         iw, ih = v["img"].size
         s = v["scale"]
         dw, dh = iw * s, ih * s
-        w, h, top = v["w"], v["h"], v["title_h"]
-        area_h = h - top
-        v["ox"] = (w - dw) / 2 if dw <= w else min(0.0, max(w - dw, v["ox"]))
-        v["oy"] = ((top + (area_h - dh) / 2) if dh <= area_h
-                   else min(float(top), max(h - dh, v["oy"])))
+        x0, y0, x1, y1 = self._viewer_area()
+        aw, ah = x1 - x0, y1 - y0
+        v["ox"] = (x0 + (aw - dw) / 2 if dw <= aw
+                   else min(float(x0), max(x1 - dw, v["ox"])))
+        v["oy"] = (y0 + (ah - dh) / 2 if dh <= ah
+                   else min(float(y0), max(y1 - dh, v["oy"])))
 
     def _viewer_render(self, fast: bool = False) -> None:
         """只裁当前可见那块再缩放：4K 图放大到 400% 也不会整张解码/上传。"""
@@ -11453,11 +11509,11 @@ class LiveGlass:
         iw, ih = img.size
         s = v["scale"]
         ox, oy = v["ox"], v["oy"]
-        w, h, top = v["w"], v["h"], v["title_h"]
-        sx0 = max(0.0, -ox / s)
-        sy0 = max(0.0, (top - oy) / s)
-        sx1 = min(float(iw), (w - ox) / s)
-        sy1 = min(float(ih), (h - oy) / s)
+        x0, y0, x1, y1 = self._viewer_area()
+        sx0 = max(0.0, (x0 - ox) / s)
+        sy0 = max(0.0, (y0 - oy) / s)
+        sx1 = min(float(iw), (x1 - ox) / s)
+        sy1 = min(float(ih), (y1 - oy) / s)
         if sx1 - sx0 <= 0.5 or sy1 - sy0 <= 0.5:
             c.delete("vimg")
             return
@@ -11475,7 +11531,11 @@ class LiveGlass:
         c.create_image(ox + box[0] * s, oy + box[1] * s, anchor="nw",
                        image=photo, tags=("vimg",))
         v["photo"] = photo          # 不存引用的话 Tk 会把图回收成空白
-        c.tag_lower("vimg")         # 压到顶栏下面
+        # 图片夹在底板和顶栏之间：压在 matte 上、标题/按钮之下
+        if c.find_withtag("vboard"):
+            c.tag_raise("vimg", "vboard")
+        else:
+            c.tag_raise("vimg")
 
     def _viewer_zoom(self, target: float, ax=None, ay=None) -> None:
         v = getattr(self, "_viewer", None)
@@ -11486,8 +11546,9 @@ class LiveGlass:
         s = v["scale"]
         if abs(target - s) < 1e-4:
             return
-        ax = v["w"] / 2 if ax is None else ax
-        ay = (v["title_h"] + v["h"]) / 2 if ay is None else ay
+        x0, y0, x1, y1 = self._viewer_area()
+        ax = (x0 + x1) / 2 if ax is None else ax
+        ay = (y0 + y1) / 2 if ay is None else ay
         ix = (ax - v["ox"]) / s        # 光标下的图像坐标，缩放后还贴着光标
         iy = (ay - v["oy"]) / s
         v["scale"] = target
@@ -11548,7 +11609,8 @@ class LiveGlass:
             return
         iw, ih = v["img"].size
         s = v["scale"]
-        big = (iw * s > v["w"] + 1) or (ih * s > (v["h"] - v["title_h"]) + 1)
+        x0, y0, x1, y1 = self._viewer_area()
+        big = (iw * s > (x1 - x0) + 1) or (ih * s > (y1 - y0) + 1)
         mode = "pan" if (e.y >= v["title_h"] and big) else "move"
         v["drag"] = {"mode": mode, "sx": e.x_root, "sy": e.y_root,
                      "wx": v["win"].winfo_x(), "wy": v["win"].winfo_y(),
@@ -11614,7 +11676,23 @@ class LiveGlass:
 
     def _viewer_motion(self, e) -> None:
         v = getattr(self, "_viewer", None)
-        if not v or not v.get("drag"):
+        if not v:
+            return
+        if not v.get("drag"):
+            # 没在拖：只维护按钮 hover（2026-11-30，之前这个状态键根本没用上）
+            key = None
+            if e.y < v["title_h"]:
+                for k, r in (v.get("btns") or {}).items():
+                    if r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
+                        key = k
+                        break
+            if key != v.get("hover"):
+                v["hover"] = key
+                self._viewer_chrome()
+                try:
+                    v["canvas"].configure(cursor="hand2" if key else "")
+                except Exception:
+                    pass
             return
         d = v["drag"]
         if d["mode"] == "resize":
@@ -11627,6 +11705,19 @@ class LiveGlass:
             v["ox"] = d["ox"] + dx
             v["oy"] = d["oy"] + dy
             self._viewer_render(fast=True)
+
+    def _viewer_leave(self, _e=None) -> None:
+        """指针离开窗：清掉按钮 hover 和手形光标。"""
+        v = getattr(self, "_viewer", None)
+        if not v:
+            return
+        if v.get("hover") is not None:
+            v["hover"] = None
+            self._viewer_chrome()
+        try:
+            v["canvas"].configure(cursor="")
+        except Exception:
+            pass
 
     def _viewer_release(self, _e=None) -> None:
         v = getattr(self, "_viewer", None)
