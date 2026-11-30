@@ -11168,6 +11168,7 @@ class LiveGlass:
         self._viewer_chrome()
         self._viewer_render()
         canvas.bind("<ButtonPress-1>", self._viewer_press)
+        canvas.bind("<Motion>", self._viewer_hover_move)
         canvas.bind("<B1-Motion>", self._viewer_motion)
         canvas.bind("<ButtonRelease-1>", self._viewer_release)
         canvas.bind("<MouseWheel>", self._viewer_wheel)
@@ -11687,32 +11688,39 @@ class LiveGlass:
         self._viewer_chrome()
         self._viewer_render(fast=True)
 
-    def _viewer_motion(self, e) -> None:
+    def _viewer_hover_move(self, e) -> None:
+        """鼠标在顶栏上移动：维护按钮 hover 和 350ms 后的小标签。
+
+        **必须绑 `<Motion>`**（不是 `<B1-Motion>`）——2026-11-30 第一版绑错了，真机上
+        hover 永远不触发（只有调试钉住能出标签），格实测报「没生效」。
+        """
         v = getattr(self, "_viewer", None)
-        if not v:
+        if not v or v.get("drag"):
             return
-        if not v.get("drag"):
-            # 没在拖：只维护按钮 hover（2026-11-30，之前这个状态键根本没用上）
-            key = None
-            if e.y < v["title_h"]:
-                for k, r in (v.get("btns") or {}).items():
-                    if r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
-                        key = k
-                        break
-            if key != v.get("hover"):
-                self._viewer_tip_cancel()
-                v["hover"] = key
-                self._viewer_chrome()
+        key = None
+        if e.y < v["title_h"]:
+            for k, r in (v.get("btns") or {}).items():
+                if r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
+                    key = k
+                    break
+        if key != v.get("hover"):
+            self._viewer_tip_cancel()
+            v["hover"] = key
+            self._viewer_chrome()
+            try:
+                v["canvas"].configure(cursor="hand2" if key else "")
+            except Exception:
+                pass
+            if key:
                 try:
-                    v["canvas"].configure(cursor="hand2" if key else "")
+                    v["tip_job"] = v["win"].after(
+                        350, lambda k=key: self._viewer_tip(k))
                 except Exception:
                     pass
-                if key:
-                    try:
-                        v["tip_job"] = v["win"].after(
-                            350, lambda k=key: self._viewer_tip(k))
-                    except Exception:
-                        pass
+
+    def _viewer_motion(self, e) -> None:
+        v = getattr(self, "_viewer", None)
+        if not v or not v.get("drag"):
             return
         d = v["drag"]
         if d["mode"] == "resize":

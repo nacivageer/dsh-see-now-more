@@ -391,6 +391,10 @@ def test_viewer_round_source():
     src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
     body = src[src.index('def _show_viewer'):src.index('def _viewer_chrome')]
     assert 'attributes("-transparentcolor", KEY)' in body, '看图窗没抠圆角'
+    # hover 必须绑 <Motion>；绑成 <B1-Motion> 只有按住拖动时才触发（2026-11-30 踩过：
+    # 标签在调试钉住时能画出来，真机划过却永远不出现）。
+    assert 'bind("<Motion>", self._viewer_hover_move)' in body, (
+        '看图窗的 hover 没绑在 <Motion> 上：真机划过不会出说明标签')
     chrome = src[src.index('def _viewer_chrome'):src.index('def _viewer_btn_layout')]
     assert 'VIEW_RADIUS' in chrome and 'vboard' in chrome, '看图窗没有圆角底板'
 
