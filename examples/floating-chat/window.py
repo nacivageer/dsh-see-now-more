@@ -11273,7 +11273,8 @@ class LiveGlass:
         """
         v = self._viewer
         if v is not None and v.get("mini"):
-            return ("min", "close"), 52, 18
+            # 收起条：展开 ▴ / 铺满 □ / 关闭 ✕（2026-11-30 格定的三颗）
+            return ("min", "max", "close"), 52, 18
         keys = ("100", "save", "min", "max", "close")
         slot = 68 if w >= 1000 else (52 if w >= 700 else 44)
         gap = self.VIEW_BTN_GAP if slot >= 60 else 18
@@ -11462,8 +11463,17 @@ class LiveGlass:
     def _viewer_max_toggle(self) -> None:
         """最大化 = 铺满当前显示器的可用区域（扣任务栏）；再点回到原尺寸。"""
         v = getattr(self, "_viewer", None)
-        if not v or v.get("mini"):
+        if not v:
             return
+        if v.get("mini"):
+            # 收起条上点「铺满」：先按条的位置还原成窗口，再走最大化
+            mw, mh, _mx, _my = v["mini_prev"]
+            v["mini"] = False
+            v["hover"] = None
+            v["w"], v["h"] = int(mw), int(mh)
+            v["maxed"] = False
+            v["prev"] = (v["w"], v["h"], v["win"].winfo_x(),
+                         v["win"].winfo_y(), v["scale"])
         if v.get("maxed") and v.get("prev"):
             w, h, x, y, scale = v["prev"]
             v["maxed"] = False
