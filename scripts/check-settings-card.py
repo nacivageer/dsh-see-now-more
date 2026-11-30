@@ -355,6 +355,16 @@ def test_round_corners_source():
     assert 'bg=KEY' in body, '_open_settings 的 Toplevel / Canvas 底色不是 KEY，抠不干净'
 
 
+def test_header_style_source():
+    """小标题必须是另一档字号/颜色（2026-11-30 格报：和选项下面的介绍文字差不多）。
+
+    原先 header 和 hint 都是 10 号灰字，两组文字看不出层级。现在 header 是 12 号加粗冷蓝。
+    """
+    src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+    assert 'fill="#9dc1e8"' in src and 'font=f12b' in src, (
+        '小标题又变回和说明文字同一档了（应为 12 号加粗 #9dc1e8）')
+
+
 def test_dialog_owner(tmp):
     """弹窗的 Win32 owner 必须真的设到主窗上 —— 统一「弹窗跟随保持置顶」的前提。
 
@@ -437,6 +447,7 @@ def main():
             test_write_retry(tmp)
             test_pointer_row(tmp)
             test_round_corners_source()
+            test_header_style_source()
             test_dialog_owner(tmp)
     except Exception as exc:  # noqa: BLE001
         if 'Tcl' in repr(exc) or 'display' in repr(exc):

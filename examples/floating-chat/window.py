@@ -9706,6 +9706,7 @@ class LiveGlass:
         f10 = self.fonts.get(10)
         f11 = self.fonts.get(11)
         f11b = self.fonts.get(11, True)
+        f12b = self.fonts.get(12, True)
         f16b = self.fonts.get(16, True)
         c.create_text(24, head // 2 - 2, text="本插件设置", anchor="w",
                       fill="#f4f9ff", font=f16b)
@@ -9734,8 +9735,10 @@ class LiveGlass:
             yy[ci] = y1
             kind = r["kind"]
             if kind == "header":
+                # 小标题要和「说明文字」分开（格 2026-11-30 报：和选项下面的小字差不多）：
+                # 12 号加粗 + 冷蓝，比设置标题（11 常规、近白）和 hint（10 灰）都显眼一档。
                 c.create_text(28, (y0 + y1) // 2, text=r["text"], anchor="w",
-                              fill="#8fa0b6", font=f10)
+                              fill="#9dc1e8", font=f12b)
                 pending = (x0, set(c.find_all()) - before)
                 continue
             if kind == "sep":
