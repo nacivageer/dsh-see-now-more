@@ -1,19 +1,23 @@
 # -*- coding: utf-8 -*-
-"""check-settings-card.py — 离屏画设置卡：拦「文字挤出框」和「拖走了又弹回原位」。
+"""check-settings-card.py — 离屏画设置卡：拦「文字挤出列」和「拖走了又弹回原位」。
 
-为什么要有它：设置卡是 380–560px 宽的自绘 Canvas，**文字没有折行、没有省略号**，
-越过右边界就直接被截断。2026-11-26 格在实机上看到过一次，2026-11-27 加「折叠气泡」
-时又差点重犯（拼回一行会超宽）；同一天加「保持置顶」时顺手量出另外两行本来就
+为什么要有它：设置卡是自绘 Canvas，**文字没有折行、没有省略号**，越过右边界就直接被截断。
+2026-11-26 格在实机上看到过一次，2026-11-27 加「折叠气泡」时又差点重犯（拼回一行会超宽）；
+同一天加「保持置顶」时顺手量出另外两行本来就
 已经超了（卡片最窄 456px 时 `模型能看屏幕（watch / peek / region 都可用）`
 右缘 467、重启提示右缘 517）。
+
+2026-11-30 起卡片是**两栏**（各 456px、间距 16，共 928 宽）：横向分组是为了压高度 ——
+单列 1442px 在 1080p 上会把底部按钮顶出屏幕。所以这里除了量每列右边界，还量卡片高度
+（≤1040），并检查命中区带 x（两栏 y 重叠，只按 y 判会串栏）。
 
 另一条同一天格报的：卡片能拖，但**每改一个选项就跳回默认位置** —— `_settings_paint`
 原来每次都按主窗位置重算 x/y。现在位置记在 `st["pos"]`，重画 / 展开菜单都按它放；
 这条也在这里验（拖动 → 重画 → 位置不动 → 拖出屏幕松手被夹回来）。
 
 做法：**不显示窗口** —— 建一个 withdrawn 的 Tk 根 + withdrawn 的 Toplevel 画布，
-直接调真实的 `LiveGlass._settings_paint`，再量每个 text item 的 bbox。窗口按最窄
-（`MIN_W=480` → 卡片 456px）算：最窄放得下，宽了自然更放得下。
+直接调真实的 `LiveGlass._settings_paint`，再量每个 text item 的 bbox（标题栏跨整张卡，
+按卡宽量；两栏的行按各自列的右边界量）。
 
 2026-11-30 加「指针」行时补了一条：`SETTINGS_ROWS` 第一次出现带点键
 （`pointer.enabled`），而 `_settings_value` 原来只做平铺 `data.get(key)` —— 不补点路径的话，
@@ -34,7 +38,6 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 MIN_WIN_W = 480          # glass_geometry.MIN_W
 CARD_PAD = 14            # 文字右缘至少留这么多空
-CARD_MIN = min(560, MIN_WIN_W - 24)
 
 try:
     import tkinter as tk
@@ -107,26 +110,40 @@ def paint(tmp, cfg_value, extra=None, main_xy=(300, 200)):
 
 
 def check_state(tmp, label, value):
-    root, c, _w, st, geo = paint(tmp, value)
+    root, c, w, st, geo = paint(tmp, value)
     try:
         cw = st['cw']
-        assert cw == CARD_MIN, 'card width %r (want %r)' % (cw, CARD_MIN)
+        colw, gap = w.SETTINGS_COLW, w.SETTINGS_GAP
+        want_cw = 2 * colw + gap
+        assert cw == want_cw, 'card width %r (want %r)' % (cw, want_cw)
+        # 横向分组的目的就是高度：单列 1442px 在 1080p 上放不下
+        assert st['ch'] <= 1040, '卡片高 %r 超过 1080p 可用高度（横向分组没生效？）' % (st['ch'],)
         assert geo, 'paint 没有设置卡片几何'
         keep = [r for r in st['rows']
                 if r.get('kind') == 'setting' and r['row'][0] == 'keepOnTop']
         assert len(keep) == 1, '%s: 设置卡里没有 keepOnTop 行' % label
         want = True if value is None else value
         assert keep[0]['value'] == want, '%s: keepOnTop 行显示 %r' % (label, keep[0]['value'])
-        assert any(h[2] is keep[0] for h in st['hits']), '%s: keepOnTop 行点不到' % label
+        hit = [h for h in st['hits'] if h[4] is keep[0]]
+        assert hit, '%s: keepOnTop 行点不到' % label
+        # 命中区要带 x：右栏的行不能从左栏的坐标点中（两栏 y 是重叠的）
+        assert hit[0][0] >= colw + gap - 1, (
+            '%s: keepOnTop 命中区落在左栏（x0=%r）' % (label, hit[0][0]))
         bad = []
         for item in c.find_all():
             if c.type(item) != 'text':
                 continue
             bb = c.bbox(item)
-            if bb and bb[2] > cw - CARD_PAD:
-                bad.append((c.itemcget(item, 'text'), bb[2]))
-        assert not bad, '%s: %d 处文字越过右边界 (card=%d): %s' % (
-            label, len(bad), cw, bad)
+            if not bb:
+                continue
+            if bb[1] < st['head']:
+                limit = cw - CARD_PAD          # 标题栏（标题 / ✕）跨整张卡
+            else:
+                ci = 1 if bb[0] >= colw + gap // 2 else 0
+                limit = (colw if ci == 0 else 2 * colw + gap) - CARD_PAD
+            if bb[2] > limit:
+                bad.append((c.itemcget(item, 'text'), bb[2], limit))
+        assert not bad, '%s: %d 处文字越过列右边界: %s' % (label, len(bad), bad)
     finally:
         root.destroy()
 
@@ -303,7 +320,7 @@ def test_pointer_row(tmp):
     try:
         row = _row(st['rows'])
         assert row['value'] is True, 'pointer.enabled=true 显示成了 %r' % (row['value'],)
-        assert any(h[2] is row for h in st['hits']), '指针行点不到'
+        assert any(h[4] is row for h in st['hits']), '指针行点不到'
     finally:
         root.destroy()
 
@@ -413,7 +430,7 @@ def main():
             print(astr('SKIP no display: %r' % (exc,)))
             return 2
         raise
-    print('check-settings-card: all passed (no overflow at %dpx card; drag stays put)' % CARD_MIN)
+    print('check-settings-card: all passed (two columns, none over column edge; drag stays put)')
     return 0
 
 

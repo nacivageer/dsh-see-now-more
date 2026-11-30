@@ -137,7 +137,7 @@ def test_click(tmp):
     # 设置页画出来的命中行：{"kind": "setting", "row": …, "value": 当前值}
     row = {"kind": "setting", "row": setting_row(KEY), "value": True}
     w._settings = {"head": 68, "cw": 420, "canvas": FakeCanvas(),
-                   "hits": [(68, 136, row)], "rows": [], "win": None}
+                   "hits": [(0, 420, 68, 136, row)], "rows": [], "win": None}
 
     # 点一下：写盘、翻面、并且收回正在飘的气泡
     w._notif_msg = {"role": "assistant", "text": "旧气泡"}

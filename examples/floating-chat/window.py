@@ -9359,6 +9359,15 @@ class LiveGlass:
     MODE_COLORS = {"both": FOCUS_LIVE, "vision": FOCUS_VISION,
                    "audio": FOCUS_AUDIO, "none": FOCUS_OFF}
 
+    # 横向分组（2026-11-30）：设置页改成两栏。单列 1442px 在 1080p 上放不下
+    # （底部「检查 / 重启」会被顶出屏幕）；两栏各 456px、间距 16 → 卡片 928 宽、~830 高。
+    # 列宽沿用原来单列的最窄档，文字宽度守卫（check-settings-card.py）不用重调。
+    SETTINGS_COLW = 456
+    SETTINGS_GAP = 16
+    # 右栏「开关」里的行；其余 SETTINGS_ROWS 归左栏「节奏与画质」（2026-11-30）。
+    SETTINGS_SWITCH_KEYS = ("enabled", "onWindowClose", "collapsedBubble", "keepOnTop",
+                            "pointer.enabled")
+
     SETTINGS_ROWS = (
         # key, 标题, 可选值, 显示名, 默认（None = 未写过，显示「默认」），可选的第 6 项 = 每档小字
         #
@@ -9575,9 +9584,10 @@ class LiveGlass:
         mode_now = self._live_mode() or data.get("mode", "both")
         if mode_now not in self.MODE_COLORS:
             mode_now = "both"
-        rows = [{"kind": "header", "text": "点击选项即可变更当前感官模式", "h": 40}]
+        # 左栏「看」：感官模式 / 预设 / 声音 / 朗读 / 节奏与画质
+        left = [{"kind": "header", "text": "点击选项即可变更当前感官模式", "h": 40}]
         for val, label in self.MODE_OPTIONS:
-            rows.append({"kind": "mode", "value": val, "label": label, "h": 48})
+            left.append({"kind": "mode", "value": val, "label": label, "h": 48})
         # 这句只约束下面三项（模式是即时生效的，见标题行）—— 2026-11-19 用户要求
         # 预设（游戏 / 读字幕）：跟上面的感官模式一样是 **n 选 1**，选一个就把对应的
         # 一组配置写下去（2026-11-27 用户要求：不要开/关两态）。
@@ -9594,62 +9604,67 @@ class LiveGlass:
             preset_now = "text"
         else:
             preset_now = "none"
-        rows.append({"kind": "sep", "h": 8})
+        left.append({"kind": "sep", "h": 8})
         # 小标题：这两栏都是「预设开关」，不属于感官模式（2026-11-27 用户要求）
-        rows.append({"kind": "hint", "text": "点击以下选项即可变更对应预设配置", "h": 24})
+        left.append({"kind": "hint", "text": "点击以下选项即可变更对应预设配置", "h": 24})
         for _val, _label in self.PRESET_OPTIONS:
-            rows.append({"kind": "preset", "value": _val, "label": _label,
+            left.append({"kind": "preset", "value": _val, "label": _label,
                          "sel": _val == preset_now, "h": 48})
-        rows.append({"kind": "sep", "h": 8})
-        # 声音是即时项（voice.json 热读），放在「重启生效」那行提示**上面**。
-        # 收起时只占一行、点开才把三档摊在它下面（2026-11-19 用户要"小展开列表"）
+        left.append({"kind": "sep", "h": 8})
+        left.append({"kind": "header", "text": "节奏与画质（重启 DSH 后生效）", "h": 40})
+        # 右栏「开关 / 声音 / 维护」：五个即时开关 + 声音与朗读 + 检查 / 重启
+        right = [{"kind": "header", "text": "开关（即时生效）", "h": 40}]
+        for row in self.SETTINGS_ROWS:
+            # 带小字的行高 68（标题上层、说明下层）；两行文字只能这么排，Tk 没有 tooltip
+            has_hint = len(row) > 5 and bool(row[5])
+            item = {"kind": "setting", "row": row,
+                    "value": self._settings_value(row, data),
+                    "h": 68 if has_hint else 56}
+            (right if row[0] in self.SETTINGS_SWITCH_KEYS else left).append(item)
+        right.append({"kind": "sep", "h": 8})
+        right.append({"kind": "header", "text": "声音与朗读", "h": 40})
+        # 声音是即时项（voice.json 热读），收起时只占一行、点开才把三档摊在它下面
+        # （2026-11-19 用户要"小展开列表"）
         _vmode, _vadapter = self._voice_mode()
-        rows.append({"kind": "voice", "value": _vmode,
-                     "open": bool(getattr(self, "_voice_menu", False)), "h": 56})
+        right.append({"kind": "voice", "value": _vmode,
+                      "open": bool(getattr(self, "_voice_menu", False)), "h": 56})
         if getattr(self, "_voice_menu", False):
             for _val, _label in self.VOICE_OPTIONS:
-                rows.append({"kind": "voiceopt", "value": _val, "label": _label, "h": 44})
+                right.append({"kind": "voiceopt", "value": _val, "label": _label, "h": 44})
         # 朗读范围：同样是收起一行、点开才摊开（2026-11-20 用户要求）
         _scope = str(data.get("speakScope") or "off")
         if _scope not in self.SPEAK_LABELS:
             _scope = "off"
-        rows.append({"kind": "scope", "value": _scope,
-                     "open": bool(getattr(self, "_scope_menu", False)), "h": 56})
+        right.append({"kind": "scope", "value": _scope,
+                      "open": bool(getattr(self, "_scope_menu", False)), "h": 56})
         if getattr(self, "_scope_menu", False):
             for _val, _label in self.SPEAK_OPTIONS:
-                rows.append({"kind": "scopeopt", "value": _val, "label": _label,
-                             "disabled": _val == "full" and _vmode == "deepseek", "h": 44})
-        rows.append({"kind": "sep", "h": 8})
-        # 提示按行拆短：**一行放不下**（卡片最窄 380px，10 号字一行只有 ~35 个汉字），
-        # 挤成一行会被右边界直接截断（2026-11-26 格在实机上看到的就是这个）。
-        # 2026-11-27 加「折叠气泡」后即时项变三项，再拼回一行会超宽 → 拆成三行；
-        # 同一天加「保持置顶」后再拼一条就实测 463px（卡片最窄 456px）→ 它单独一行。
-        rows.append({"kind": "hint", "text": "以下选项存进 see-now.json", "h": 24})
-        rows.append({"kind": "hint",
-                     "text": "屏幕读取 / 关窗后 / 折叠气泡：即时生效", "h": 24})
-        rows.append({"kind": "hint", "text": "保持置顶 / 指针：即时生效", "h": 24})
-        rows.append({"kind": "hint", "text": "其余选项：重启 DSH 后生效", "h": 24})
-        rows.append({"kind": "sep", "h": 8})
-        for row in self.SETTINGS_ROWS:
-            # 带小字的行高 68（标题上层、说明下层）；两行文字只能这么排，Tk 没有 tooltip
-            has_hint = len(row) > 5 and bool(row[5])
-            rows.append({"kind": "setting", "row": row,
-                         "value": self._settings_value(row, data),
-                         "h": 68 if has_hint else 56})
+                right.append({"kind": "scopeopt", "value": _val, "label": _label,
+                              "disabled": _val == "full" and _vmode == "deepseek", "h": 44})
+        right.append({"kind": "sep", "h": 8})
         # 「检查当前选项是否生效」：点了给宿主一个时间戳，结果由宿主落成居中气泡
-        rows.append({"kind": "checkbtn", "text": "检查当前选项是否生效", "h": 64})
+        right.append({"kind": "header", "text": "维护", "h": 40})
+        right.append({"kind": "checkbtn", "text": "检查当前选项是否生效", "h": 64})
         # 重启 DSH（2026-11-27，`0.1.1-more.39`）：改完插件必须让宿主重新组合，
         # 而这件事只能由一个**不在 DSH 进程树里**的进程做 —— 就是这颗窗（detached 起的）。
         # 细节在 `host_restart.py`；这里只放一个入口，点击后由后台线程跑完整条链路。
-        rows.append({"kind": "sep", "h": 8})
-        rows.append({"kind": "hint", "text": "改完插件：点下面重启 DSH（等回合跑完）", "h": 24})
-        rows.append({"kind": "restartbtn", "text": "重启 DSH", "h": 64})
+        right.append({"kind": "hint", "text": "改完插件：点下面重启 DSH", "h": 24})
+        right.append({"kind": "restartbtn", "text": "重启 DSH", "h": 64})
+        for _r in left:
+            _r["col"] = 0
+        for _r in right:
+            _r["col"] = 1
+        cols = (left, right)
+        rows = left + right
         head, hint_h = 68, 18
-        cw = max(380, min(560, self._geo.width - 24))
-        ch = head + sum(r["h"] for r in rows) + hint_h
-        if os.environ.get("DSH_SEE_SET_DEBUG") == "1":
-            print(f"[settings] size {cw}x{ch} rows={len(rows)} geo={self._geo.width}x{self._geo.height}",
-                  flush=True)
+        colw, gap = self.SETTINGS_COLW, self.SETTINGS_GAP
+        cw = 2 * colw + gap
+        # 屏幕比卡还窄（很小的副屏 / 竖屏）时按屏收；收窄时列宽跟着缩
+        maxw = max(560, int(getattr(self, "_vw", 0) or 3840) - 8)
+        if cw > maxw:
+            cw = maxw
+            colw = max(300, (cw - gap) // 2)
+        ch = head + max(sum(r["h"] for r in col) for col in cols) + hint_h
         # 位置：拖过就用拖到的位置，**重画不能再算回默认位置**。没拖过才用默认
         # （主窗中间偏上）；两种都夹进虚拟桌面，高度变了也不会把卡底顶到屏幕外。
         # `off` 是**相对悬浮窗**的偏移（跨打开记着的那个）：按主窗当前位置还原，
@@ -9670,6 +9685,10 @@ class LiveGlass:
             pass
         st["pos"] = (x, y)
         st["ch"] = ch
+        # 位置也打出来：验排版的脚本要按这个坐标裁图（2026-11-30 加）
+        if os.environ.get("DSH_SEE_SET_DEBUG") == "1":
+            print(f"[settings] size {cw}x{ch} at {x},{y} rows={len(rows)}"
+                  f" geo={self._geo.width}x{self._geo.height}", flush=True)
         c.delete("all")
         try:
             c.create_polygon(self._rounded_points(0, 0, cw, ch, 16, 10),
@@ -9686,23 +9705,42 @@ class LiveGlass:
         # 关闭按钮：18 号粗体（2026-11-19 用户要求「大一点」）
         c.create_text(cw - 26, head // 2 - 3, text="✕", anchor="e",
                       fill="#c3d0e2", font=self.fonts.get(18, True))
+        # 两栏画法（2026-11-30）：每行仍按**列宽**坐标画（右对齐用 colw），画完整行再整行
+        # 平移到它那一栏的 x0。这样 300 行自绘代码一行没改，只是坐标系从「卡片」换成「列」；
+        # 命中区跟着记下 x 范围（原来只有 y，两栏会串）。
         hits = []
-        yy = head
+        card_w = cw
+        cw = colw
+        x_of = (0, colw + gap)
+        yy = {0: head, 1: head}
+        pending = None           # (x0, 本行新建的 items)：下一行开始前平移
         for idx, r in enumerate(rows):
-            y0, y1, yy = yy, yy + r["h"], yy + r["h"]
+            ci = r["col"]
+            x0 = x_of[ci]
+            if pending is not None:
+                for item in pending[1]:
+                    c.move(item, pending[0], 0)
+                pending = None
+            before = set(c.find_all())
+            y0 = yy[ci]
+            y1 = y0 + r["h"]
+            yy[ci] = y1
             kind = r["kind"]
             if kind == "header":
                 c.create_text(28, (y0 + y1) // 2, text=r["text"], anchor="w",
                               fill="#8fa0b6", font=f10)
+                pending = (x0, set(c.find_all()) - before)
                 continue
             if kind == "sep":
                 c.create_line(22, (y0 + y1) // 2, cw - 22, (y0 + y1) // 2, fill="#1b2431")
+                pending = (x0, set(c.find_all()) - before)
                 continue
             if kind == "hint":
                 c.create_text(28, (y0 + y1) // 2, text=r["text"], anchor="w",
                               fill="#8fa0b6", font=f10)
+                pending = (x0, set(c.find_all()) - before)
                 continue
-            hits.append((y0, y1, r))
+            hits.append((x0, x0 + colw, y0, y1, r))
             if kind == "mode":
                 sel = r["value"] == mode_now
                 c.create_rectangle(16, y0 + 2, cw - 16, y1 - 2,
@@ -9850,6 +9888,11 @@ class LiveGlass:
                                   text=names.get(r["value"], "默认"), anchor="e",
                                   fill=("#8fd3ff" if r["value"] is not None else "#77859a"),
                                   font=f11b, tags=(f"setval_{_key}",))
+            pending = (x0, set(c.find_all()) - before)
+        if pending is not None:
+            for item in pending[1]:
+                c.move(item, pending[0], 0)
+        cw = card_w
 
         st["cw"], st["head"] = cw, head
         st["rows"], st["hits"], st["mode"] = rows, hits, mode_now
@@ -9868,7 +9911,7 @@ class LiveGlass:
         st = self._settings
         if os.environ.get("DSH_SEE_SET_DEBUG") == "1":
             print(f"[settings] click {e.x},{e.y} have={bool(st)}"
-                  + (f" hits={[(a, b, r.get('kind'), r.get('value')) for a, b, r in st['hits']]}" if st else ""),
+                  + (f" hits={[(r.get('kind'), r.get('value')) for *_box, r in st['hits']]}" if st else ""),
                   flush=True)
         if not st:
             return
@@ -9883,8 +9926,8 @@ class LiveGlass:
             except Exception:
                 st["drag"] = None
             return
-        for y0, y1, r in st["hits"]:
-            if not (y0 <= e.y <= y1):
+        for x0, x1, y0, y1, r in st["hits"]:
+            if not (y0 <= e.y <= y1 and x0 <= e.x <= x1):
                 continue
             if r["kind"] == "mode":
                 self._settings_pick_mode(r["value"])
