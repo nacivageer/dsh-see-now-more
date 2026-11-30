@@ -29,8 +29,11 @@ const INDEX = read('src', 'index.js');
 const spec = seeNowToolSpec();
 const declared = Object.keys(spec.parameters);
 
-/** 模型侧体积上限（字符）。留出约 30% 余量：加参数要它自己带说明，长文请进 docs。 */
-const SPEC_BUDGET_CHARS = 7500;
+/**
+ * 模型侧体积上限（字符）。留出约 1,850 字符余量（两三个功能）：加参数要它自己带说明，
+ * 长文请进 docs。2026-11-30 从 7,500 抬到 9,000（决策记录「schema 预算抬到 9,000」）。
+ */
+const SPEC_BUDGET_CHARS = 9000;
 
 test('工具名只有一个真源', () => {
   assert.equal(spec.name, TOOL_NAME);
