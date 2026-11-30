@@ -399,6 +399,19 @@ def test_viewer_round_source():
     assert 'VIEW_RADIUS' in chrome and 'vboard' in chrome, '看图窗没有圆角底板'
 
 
+def test_close_behavior_source():
+    """✕ 是唯一的关窗入口；Esc 不关整窗（格 2026-11-30 定：没必要）。
+
+    以前 `_escape` 最后调 `_close()`，输入框里的 Esc 还会因为焦点链把整窗关掉。
+    """
+    src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+    esc = src[src.index('def _escape'):src.index('def run(')]
+    assert '_close()' not in esc, 'Esc 又在关整窗了（格定：没必要，关窗只走 ✕）'
+    close = src[src.index('def _close'):src.index('def _edge_at')]
+    assert 'self._hide_bind_bar(save=False)' in close, (
+        '✕ 关窗时没先把输入行高度收回去，geometry 会被记高')
+
+
 def test_dialog_owner(tmp):
     """弹窗的 Win32 owner 必须真的设到主窗上 —— 统一「弹窗跟随保持置顶」的前提。
 
@@ -484,6 +497,7 @@ def main():
             test_header_style_source()
             test_dialog_round_source()
             test_viewer_round_source()
+            test_close_behavior_source()
             test_dialog_owner(tmp)
     except Exception as exc:  # noqa: BLE001
         if 'Tcl' in repr(exc) or 'display' in repr(exc):

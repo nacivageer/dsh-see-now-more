@@ -8425,9 +8425,15 @@ class LiveGlass:
             print("bind bar open failed:", repr(exc), flush=True)
 
     def _bind_escape(self, _e=None):
-        """输入行里的 Esc：只收输入行，返回 break —— 别让根上的 `_escape` 再走一遍
-        （那时 `_pad` 已经 0，会一路走到 `_close` 把整窗关了）。"""
+        """输入行里的 Esc：只收输入行，并把焦点交回主窗。
+
+        返回 break：别让根上的 `_escape` 再跑一遍（它会再收一次，没必要）。
+        """
         self._hide_bind_bar()
+        try:
+            self.root.focus_force()
+        except Exception:
+            pass
         return "break"
 
     def _hide_bind_bar(self, save: bool = True) -> None:
@@ -12259,17 +12265,18 @@ class LiveGlass:
             self._refresh_collapsed(force=True)
 
     def _escape(self, _e=None):
-        """Esc：先清气泡选区，再关图片预览，再收输入行，最后才关窗。"""
+        """Esc：清气泡选区 → 关看图窗 → 收起「关联变更」输入行。
+
+        **不关整窗**（2026-11-30 格定：没必要让 Esc 关悬浮窗；关窗只走标题栏 ✕）。
+        """
         if self._clear_sel():
             return "break"
         if self._viewer_alive():
             self._close_viewer()
             return "break"
         if self._pad:
-            # Esc 先收「关联变更」输入行、窗留着；✕ 才是关整窗（2026-11-30 格报）
             self._hide_bind_bar()
-            return "break"
-        return self._close()
+        return "break"
 
     def run(self):
         self.root.bind("<Escape>", self._escape)
