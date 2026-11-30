@@ -6654,11 +6654,16 @@ class LiveGlass:
                            w, h, (self._vx, self._vy, self._vw, self._vh))
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
-        win.configure(bg="#000000")
+        # 圆角是**抠出来**的（同主窗 / 设置卡）：只画圆角不抠色，压在浅色窗口上四角是黑方块
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
         self._dialogs_topmost(win)
         win.geometry(f"{w}x{h}+{x}+{y}")
         self._cleanup_dlg = win
-        c = tk.Canvas(win, bg="#000000", highlightthickness=0, bd=0, width=w, height=h)
+        c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0, width=w, height=h)
         c.pack()
         c.create_polygon(self._rounded_points(0, 0, w, h, 16, 6),
                          fill="#0f1319", outline="#2a3546", smooth=True)
@@ -6835,11 +6840,16 @@ class LiveGlass:
                            w, h, (self._vx, self._vy, self._vw, self._vh))
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
-        win.configure(bg="#000000")
+        # 圆角是**抠出来**的（同主窗 / 设置卡）：只画圆角不抠色，压在浅色窗口上四角是黑方块
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
         self._dialogs_topmost(win)
         win.geometry(f"{w}x{h}+{x}+{y}")
         self._delete_dlg = win
-        c = tk.Canvas(win, bg="#000000", highlightthickness=0, bd=0, width=w, height=h)
+        c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0, width=w, height=h)
         c.pack()
         c.create_polygon(self._rounded_points(0, 0, w, h, 16, 6),
                          fill="#0f1319", outline="#2a3546", smooth=True)
@@ -6925,11 +6935,16 @@ class LiveGlass:
                            w, h, (self._vx, self._vy, self._vw, self._vh))
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
-        win.configure(bg="#000000")
+        # 圆角是**抠出来**的（同主窗 / 设置卡）：只画圆角不抠色，压在浅色窗口上四角是黑方块
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
         self._dialogs_topmost(win)
         win.geometry(f"{w}x{h}+{x}+{y}")
         self._rename_dlg = win
-        c = tk.Canvas(win, bg="#000000", highlightthickness=0, bd=0, width=w, height=h)
+        c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0, width=w, height=h)
         c.pack()
         pad = 24
         c.create_polygon(self._rounded_points(0, 0, w, h, 16, 6),
@@ -10338,10 +10353,15 @@ class LiveGlass:
         y = max(self._vy + 2, min(int(y_root), self._vy + self._vh - h - 4))
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
-        win.configure(bg="#000000")
+        # 圆角是**抠出来**的（同主窗 / 设置卡）：只画圆角不抠色，压在浅色窗口上四角是黑方块
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
         self._dialogs_topmost(win)
         win.geometry(f"{w}x{h}+{x}+{y}")
-        c = tk.Canvas(win, bg="#000000", highlightthickness=0, bd=0,
+        c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0,
                       width=w, height=h)
         c.pack()
         try:
@@ -10858,11 +10878,16 @@ class LiveGlass:
                            w, h, (self._vx, self._vy, self._vw, self._vh))
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
-        win.configure(bg="#000000")
+        # 圆角是**抠出来**的（同主窗 / 设置卡）：只画圆角不抠色，压在浅色窗口上四角是黑方块
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
         self._dialogs_topmost(win)
         win.geometry(f"{w}x{h}+{x}+{y}")
         self._hide_dlg = win
-        c = tk.Canvas(win, bg="#000000", highlightthickness=0, bd=0, width=w, height=h)
+        c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0, width=w, height=h)
         c.pack()
         c.create_polygon(self._rounded_points(0, 0, w, h, 16, 6),
                          fill="#0f1319", outline="#2a3546", smooth=True)
@@ -11094,6 +11119,8 @@ class LiveGlass:
                            margin=0, y_div=2)
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
+        # 看图窗是**矩形**（顶栏通栏、图片铺满），没有圆角面板 —— 不参加抠角那一套，
+        # 否则图片没铺满时四周的黑底会变成透明，看着像图浮在桌面上。
         win.configure(bg="#000000")
         self._dialogs_topmost(win)
         win.geometry(f"{w}x{h}+{x}+{y}")

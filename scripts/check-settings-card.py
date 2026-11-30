@@ -365,6 +365,24 @@ def test_header_style_source():
         '小标题又变回和说明文字同一档了（应为 12 号加粗 #9dc1e8）')
 
 
+def test_dialog_round_source():
+    """其余圆角弹窗也要抠角（2026-11-30 一起收）。
+
+    只把圆角画在黑色 Canvas 上、窗口底色用黑，压在浅色窗口上四角就是黑方块。这里按函数名
+    逐个查：每个圆角弹窗都要有 `-transparentcolor KEY` 和 KEY 底色。看图窗故意不在列
+    （矩形、图片铺满，抠角会把没铺满时的黑底变透明）。
+    """
+    src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+    for fn in ('_show_cleanup_confirm', '_show_delete_confirm', '_show_rename_dialog',
+               '_menu_popup', '_show_hide_confirm'):
+        start = src.index('def %s(' % fn)
+        end = src.find('\n    def ', start + 1)
+        body = src[start:end if end != -1 else len(src)]
+        assert 'attributes("-transparentcolor", KEY)' in body, (
+            '%s 没抠圆角：压在浅色窗口上四角会露黑方块' % fn)
+        assert 'bg=KEY' in body, '%s 的窗口 / Canvas 底色不是 KEY，抠不干净' % fn
+
+
 def test_dialog_owner(tmp):
     """弹窗的 Win32 owner 必须真的设到主窗上 —— 统一「弹窗跟随保持置顶」的前提。
 
@@ -448,6 +466,7 @@ def main():
             test_pointer_row(tmp)
             test_round_corners_source()
             test_header_style_source()
+            test_dialog_round_source()
             test_dialog_owner(tmp)
     except Exception as exc:  # noqa: BLE001
         if 'Tcl' in repr(exc) or 'display' in repr(exc):
