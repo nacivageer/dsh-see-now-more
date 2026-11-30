@@ -11268,12 +11268,12 @@ class LiveGlass:
 
         宽窗槽 68、间距 30；窗口窄了槽缩到 44、间距缩到 18 —— 五颗始终都在，
         只是挤一点，别把 100% 藏起来让人找不到。
-        **收起态只留「展开 ▴」和「关闭 ✕」**（2026-11-30 格要的：和主对话窗那条一样，
-        展开是那颗 ▴，不是点条上任意处）。
+        **收起态只留「展开 ▾」「铺满 □」「关闭 ✕」**（2026-11-30 格要的：和主对话窗那条
+        一样，展开是那颗 ▾，不是点条上任意处）。
         """
         v = self._viewer
         if v is not None and v.get("mini"):
-            # 收起条：展开 ▴ / 铺满 □ / 关闭 ✕（2026-11-30 格定的三颗）
+            # 收起条：展开 ▾ / 铺满 □ / 关闭 ✕（2026-11-30 格定的三颗）
             return ("min", "max", "close"), 52, 18
         keys = ("100", "save", "min", "max", "close")
         slot = 68 if w >= 1000 else (52 if w >= 700 else 44)
@@ -11308,14 +11308,15 @@ class LiveGlass:
             d.line([(cx - 12 * k / 1.0, cy + 13 * k / 1.0),
                     (cx + 12 * k / 1.0, cy + 13 * k / 1.0)], fill=col, width=wd)
         elif key == "min":
-            # 收起 / 展开用 ▾ / ▴（和主对话窗标题栏那颗三角一个意思，2026-11-30）
+            # 方向和主窗标题栏那颗三角一致：正常态=收起→▴，收起态=展开→▾。
+            # 2026-11-30 格指出做反了：朝下是展开、朝上才是收起。
             if v.get("mini"):
-                d.line([(cx - 9 * k, cy + 4 * k), (cx, cy - 5 * k),
-                        (cx + 9 * k, cy + 4 * k)],
-                       fill=col, width=wd, joint="curve")
-            else:
                 d.line([(cx - 9 * k, cy - 4 * k), (cx, cy + 5 * k),
                         (cx + 9 * k, cy - 4 * k)],
+                       fill=col, width=wd, joint="curve")
+            else:
+                d.line([(cx - 9 * k, cy + 4 * k), (cx, cy - 5 * k),
+                        (cx + 9 * k, cy + 4 * k)],
                        fill=col, width=wd, joint="curve")
         elif key == "max":
             if v.get("maxed"):
@@ -11405,7 +11406,7 @@ class LiveGlass:
         v["win"].after(ms, restore)
 
     def _viewer_min(self) -> None:
-        """收起 / 还原：收起后只留一条顶栏，**拖它挪位置、点 ▴ 展开**。
+        """收起 / 还原：收起后只留一条顶栏，**拖它挪位置、点 ▾ 展开**。
 
         不再「点条上任意处还原」——2026-11-30 格报：想挪它，结果点哪儿都展开。
         Win32 的 `ShowWindow(SW_MINIMIZE)` 对 overrideredirect 窗是假的 ——
@@ -11647,7 +11648,7 @@ class LiveGlass:
                     self._viewer_zoom(1.0)
                 return
         if v.get("mini"):
-            # 收起条：按住拖它挪位置；展开靠右边的 ▴（原来点哪都展开，2026-11-30 格报）
+            # 收起条：按住拖它挪位置；展开靠右边的 ▾（原来点哪都展开，2026-11-30 格报）
             v["drag"] = {"mode": "move", "sx": e.x_root, "sy": e.y_root,
                          "wx": v["win"].winfo_x(), "wy": v["win"].winfo_y()}
             return
