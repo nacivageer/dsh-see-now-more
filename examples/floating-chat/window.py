@@ -9545,12 +9545,19 @@ class LiveGlass:
         self._close_settings()
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
-        win.configure(bg="#000000")
+        # 圆角是**抠出来**的，不是画出来的：窗口底色和 Canvas 底色都用 KEY，面板外的 KEY
+        # 像素透明（像主窗 / 回顾窗那样）。不抠的话，卡片压在别的窗口上时四角是两块黑方块
+        # —— 2026-11-30 格报的「丢失圆角」。KEY 是 #010203，和按钮的 #000000 不冲突。
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
         # 卡片是主窗的 owned window，且**跟随「保持置顶」**：关掉置顶时它也能被别的应用
         # 盖住（2026-11-27 格问的「设置页不受保持置顶控制吗」）；owner 关系保证它仍排在
         # 自己的主窗上面。细节见 `_dialogs_topmost`。
         self._dialogs_topmost(win)
-        c = tk.Canvas(win, bg="#000000", highlightthickness=0, bd=0, width=10, height=10)
+        c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0, width=10, height=10)
         c.pack()
         # `pos`：拖动后的卡片左上角。**必须跨重画记着** —— 改选项 / 展开菜单都会重画，
         # 以前每画一次就按主窗位置重算，用户拖走了也照样弹回去（2026-11-27 格报的）。
