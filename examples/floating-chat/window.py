@@ -1204,6 +1204,15 @@ class LiveGlass:
                 except Exception as exc:
                     print("[viewer-dbg] failed:", repr(exc), flush=True)
             self.root.after(1500, _dbg_view)
+        if os.environ.get("DSH_SEE_VIEW_HOVER"):
+            # 调试入口：开图后把某个按钮的 hover + 说明标签钉住（截图验排版用）
+            def _dbg_hover():
+                key = os.environ["DSH_SEE_VIEW_HOVER"]
+                if self._viewer:
+                    self._viewer["hover"] = key
+                    self._viewer_chrome()
+                    self._viewer_tip(key)
+            self.root.after(2200, _dbg_hover)
         self.root.after(250, self._poll_chat)
         self.root.after(1200, self._keep_on_top)
         if SNAPSHOT:
@@ -9255,6 +9264,8 @@ class LiveGlass:
     VIEW_MIN_W = 560         # 窗口最窄：五颗按钮 + 一段文件名都放得下
     VIEW_PAD = 10            # 图片区离面板边缘的内衬（2026-11-30 统一圆角面板）
     VIEW_RADIUS = 18         # 面板圆角
+    VIEW_TIPS = {"100": "回到 100%", "save": "保存图片", "min": "收起（只留顶栏）",
+                 "max": "铺满屏幕", "close": "关闭（Esc）"}
 
     def _open_image(self, src: str) -> None:
         """打开一张图的原尺寸预览。同一时间只留一个窗，重复点就是换图。"""
@@ -11100,6 +11111,7 @@ class LiveGlass:
             return False
 
     def _close_viewer(self) -> None:
+        self._viewer_tip_cancel()
         v = getattr(self, "_viewer", None)
         self._viewer = None
         try:
@@ -11579,6 +11591,7 @@ class LiveGlass:
         v = getattr(self, "_viewer", None)
         if not v:
             return
+        self._viewer_tip_cancel()
         for key, r in (v.get("btns") or {}).items():
             if r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
                 if key == "close":
@@ -11687,12 +11700,19 @@ class LiveGlass:
                         key = k
                         break
             if key != v.get("hover"):
+                self._viewer_tip_cancel()
                 v["hover"] = key
                 self._viewer_chrome()
                 try:
                     v["canvas"].configure(cursor="hand2" if key else "")
                 except Exception:
                     pass
+                if key:
+                    try:
+                        v["tip_job"] = v["win"].after(
+                            350, lambda k=key: self._viewer_tip(k))
+                    except Exception:
+                        pass
             return
         d = v["drag"]
         if d["mode"] == "resize":
@@ -11711,6 +11731,7 @@ class LiveGlass:
         v = getattr(self, "_viewer", None)
         if not v:
             return
+        self._viewer_tip_cancel()
         if v.get("hover") is not None:
             v["hover"] = None
             self._viewer_chrome()
@@ -11718,6 +11739,50 @@ class LiveGlass:
             v["canvas"].configure(cursor="")
         except Exception:
             pass
+
+    def _viewer_tip_cancel(self) -> None:
+        """收掉悬浮说明标签（and 取消还没到点的 after）。"""
+        v = getattr(self, "_viewer", None)
+        if not v:
+            return
+        job = v.pop("tip_job", None)
+        if job:
+            try:
+                v["win"].after_cancel(job)
+            except Exception:
+                pass
+        try:
+            v["canvas"].delete("vtip")
+        except Exception:
+            pass
+
+    def _viewer_tip(self, key: str) -> None:
+        """按钮的悬浮说明小标签（2026-11-30 格要的）：画在顶栏下面，换按钮/离开就收。
+
+        「100%」和「下载」光看图标/文字第一眼不确定是什么意思，所以五颗都配一句。
+        """
+        v = getattr(self, "_viewer", None)
+        if not v or v.get("hover") != key or v.get("drag") or v.get("mini"):
+            return
+        r = (v.get("btns") or {}).get(key)
+        tip = self.VIEW_TIPS.get(key)
+        if not r or not tip:
+            return
+        if key == "max":
+            tip = "还原窗口" if v.get("maxed") else "铺满屏幕"
+        c = v["canvas"]
+        f = self.fonts.get(10)
+        tw, th = f.measure(tip) + 24, 26
+        x1 = min(v["w"] - 8, r[2] + 6)
+        x0 = max(8, x1 - tw)
+        y0 = v["title_h"] + 8
+        y1 = y0 + th
+        c.delete("vtip")
+        c.create_polygon(self._rounded_points(x0, y0, x1, y1, 8, 6),
+                         fill="#16202c", outline="#2a3546", smooth=True,
+                         tags=("chrome", "vtip"))
+        c.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=tip,
+                      fill="#dfe9f6", font=f, tags=("chrome", "vtip"))
 
     def _viewer_release(self, _e=None) -> None:
         v = getattr(self, "_viewer", None)
