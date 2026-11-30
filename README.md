@@ -590,8 +590,9 @@ see_now({ action: "watch", source: "window", window: "窗口标题里的一段" 
 see_now({ action: "pointer", x: 960, y: 540, label: "点这里", wait: "click" })
 ```
 
-**默认关**，先在 `~/.dsh/see-now.json` 打开（下一轮调用生效，不用重启；开发期可 `DSH_SEE_POINTER=1`
-只开一个进程）：`{ "pointer": { "enabled": true } }`。没开时直接回「未启用」，不画、不 spawn 进程。
+**默认关**，在【本插件设置】里点「指针 → 开」，或手改 `~/.dsh/see-now.json`：
+`{ "pointer": { "enabled": true } }`。下一轮调用生效，不用重启；开发期可 `DSH_SEE_POINTER=1`
+只开一个进程。没开时直接回「未启用」，不画、不 spawn 进程。
 
 `wait` 三档：`click`（默认，等左键，回 `inside:true/false`——**圈外也是信息**）、`change`（等那个坐标
 换窗口，只说明「那儿出现了别的窗口」，不说明用户做对了）、`none`（画完就返回）。到点是 `timeout`，
