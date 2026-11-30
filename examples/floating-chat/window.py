@@ -8225,7 +8225,7 @@ class LiveGlass:
                                     insertwidth=0, highlightthickness=0)
         self._bind_entry.bind("<KeyRelease>", self._on_bind_key)
         self._bind_entry.bind("<Return>", self._confirm_bind)
-        self._bind_entry.bind("<Escape>", lambda _e: self._hide_bind_bar())
+        self._bind_entry.bind("<Escape>", self._bind_escape)
 
     def _draw_bind_bar(self) -> None:
         """标题栏上方那行：输入栏 + 【确定变更】+【本插件设置】（样式仿下方输入栏与发送按钮）。
@@ -8423,6 +8423,12 @@ class LiveGlass:
         except Exception as exc:
             self._defer_canvas_size = False
             print("bind bar open failed:", repr(exc), flush=True)
+
+    def _bind_escape(self, _e=None):
+        """输入行里的 Esc：只收输入行，返回 break —— 别让根上的 `_escape` 再走一遍
+        （那时 `_pad` 已经 0，会一路走到 `_close` 把整窗关了）。"""
+        self._hide_bind_bar()
+        return "break"
 
     def _hide_bind_bar(self, save: bool = True) -> None:
         if not self._pad:
@@ -11863,9 +11869,9 @@ class LiveGlass:
         self._close_viewer()
         self._close_settings()
         if self._pad:
-            # Esc 先收输入行，不要一按就把窗关了
-            self._hide_bind_bar()
-            return
+            # 「关联变更」输入行开着时，✕ 仍然是**关整窗**（2026-11-30 格报：原来只收了输入行）。
+            # 这里只把它的高度收回去，别让 _save_geometry 把加高后的窗高记下来。
+            self._hide_bind_bar(save=False)
         try:
             self._save_geometry()
             self._stop_mic()
@@ -12253,11 +12259,15 @@ class LiveGlass:
             self._refresh_collapsed(force=True)
 
     def _escape(self, _e=None):
-        """Esc：先清气泡选区，再关图片预览，再按原逻辑（收输入行 / 关窗）。"""
+        """Esc：先清气泡选区，再关图片预览，再收输入行，最后才关窗。"""
         if self._clear_sel():
             return "break"
         if self._viewer_alive():
             self._close_viewer()
+            return "break"
+        if self._pad:
+            # Esc 先收「关联变更」输入行、窗留着；✕ 才是关整窗（2026-11-30 格报）
+            self._hide_bind_bar()
             return "break"
         return self._close()
 
