@@ -1213,6 +1213,16 @@ class LiveGlass:
                     self._viewer_chrome()
                     self._viewer_tip(key)
             self.root.after(2200, _dbg_hover)
+        if os.environ.get("DSH_SEE_VIEW_MINI"):
+            # 临时调试：模拟点一下「收起」，看收起条长什么样（截完图删）
+            def _dbg_mini():
+                v = getattr(self, "_viewer", None)
+                r = ((v or {}).get("btns") or {}).get("min")
+                if v and r:
+                    cx, cy = (r[0] + r[2]) // 2, v["title_h"] // 2
+                    v["canvas"].event_generate("<ButtonPress-1>", x=cx, y=cy)
+                    v["canvas"].event_generate("<ButtonRelease-1>", x=cx, y=cy)
+            self.root.after(2200, _dbg_mini)
         self.root.after(250, self._poll_chat)
         self.root.after(1200, self._keep_on_top)
         if SNAPSHOT:
@@ -11209,8 +11219,9 @@ class LiveGlass:
             c.create_rectangle(pad, top + 0.5, w - pad, h - pad,
                                fill="#05080c", outline="#1d2735",
                                tags=("vboard",))
-        # 顶栏分隔线（22px 留白和设置卡同款）
-        c.create_line(22, top, w - 22, top, fill="#1d2735", tags=("chrome",))
+        # 顶栏分隔线（22px 留白和设置卡同款）；收起条没有下半截，不画
+        if not v.get("mini"):
+            c.create_line(22, top, w - 22, top, fill="#1d2735", tags=("chrome",))
         # 从左到右：100% ↓ — □ ✕（2026-11-06 用户要求）
         # 尺寸：标题条 68、按钮图标 28、槽位 68（判定范围同步 ×2）。
         keys, slot, gap = self._viewer_btn_layout(w)
@@ -11255,9 +11266,14 @@ class LiveGlass:
     def _viewer_btn_layout(self, w: int):
         """按钮布局：返回 (键列表, 槽位, 100% 与 ↓ 的额外间距)。
 
-        宽窗槽 68、间距 30；窗口窄了槽缩到 40、间距缩到 18 —— 五颗始终都在，
+        宽窗槽 68、间距 30；窗口窄了槽缩到 44、间距缩到 18 —— 五颗始终都在，
         只是挤一点，别把 100% 藏起来让人找不到。
+        **收起态只留「展开 ▴」和「关闭 ✕」**（2026-11-30 格要的：和主对话窗那条一样，
+        展开是那颗 ▴，不是点条上任意处）。
         """
+        v = self._viewer
+        if v is not None and v.get("mini"):
+            return ("min", "close"), 52, 18
         keys = ("100", "save", "min", "max", "close")
         slot = 68 if w >= 1000 else (52 if w >= 700 else 44)
         gap = self.VIEW_BTN_GAP if slot >= 60 else 18
@@ -11270,7 +11286,7 @@ class LiveGlass:
         """
         v = self._viewer
         cache = v.setdefault("icons", {})
-        ck = (key, size, bool(v.get("maxed")))
+        ck = (key, size, bool(v.get("maxed")), bool(v.get("mini")))
         hit = cache.get(ck)
         if hit is not None:
             return hit
@@ -11291,8 +11307,15 @@ class LiveGlass:
             d.line([(cx - 12 * k / 1.0, cy + 13 * k / 1.0),
                     (cx + 12 * k / 1.0, cy + 13 * k / 1.0)], fill=col, width=wd)
         elif key == "min":
-            d.line([(cx - 12 * k / 1.0, cy), (cx + 12 * k / 1.0, cy)],
-                   fill=col, width=wd)
+            # 收起 / 展开用 ▾ / ▴（和主对话窗标题栏那颗三角一个意思，2026-11-30）
+            if v.get("mini"):
+                d.line([(cx - 9 * k, cy + 4 * k), (cx, cy - 5 * k),
+                        (cx + 9 * k, cy + 4 * k)],
+                       fill=col, width=wd, joint="curve")
+            else:
+                d.line([(cx - 9 * k, cy - 4 * k), (cx, cy + 5 * k),
+                        (cx + 9 * k, cy - 4 * k)],
+                       fill=col, width=wd, joint="curve")
         elif key == "max":
             if v.get("maxed"):
                 d.rectangle([cx - 12 * k / 1.0, cy - 12 * k / 1.0,
@@ -11327,7 +11350,7 @@ class LiveGlass:
         avail = max(24, v["w"] - (len(keys) * slot + gap) - 24 - 12)
         pct = int(round(v["scale"] * 100))
         if v.get("mini"):
-            head, info = name, " · 已收起 —— 点这条还原"
+            head, info = name, " · 已收起"
         elif avail >= 300:
             head, info = name, f" · {iw}×{ih}"
         else:
@@ -11381,19 +11404,26 @@ class LiveGlass:
         v["win"].after(ms, restore)
 
     def _viewer_min(self) -> None:
-        """收起 / 还原：窗口只留一条顶栏，点它任意处还原。
+        """收起 / 还原：收起后只留一条顶栏，**拖它挪位置、点 ▴ 展开**。
 
+        不再「点条上任意处还原」——2026-11-30 格报：想挪它，结果点哪儿都展开。
         Win32 的 `ShowWindow(SW_MINIMIZE)` 对 overrideredirect 窗是假的 ——
         会缩成一条意义不明的标题条、也没有任务栏入口能还原（2026-11-06 实报）。
         """
         v = getattr(self, "_viewer", None)
         if not v:
             return
+        self._viewer_tip_cancel()
+        v["hover"] = None
         if v.get("mini"):
-            w, h, x, y = v["mini_prev"]
+            w, h, _px, _py = v["mini_prev"]
+            # 收起条可能被拖到别处：展开用**当前条的位置**，别跳回收起前的位置
+            x, y = v["win"].winfo_x(), v["win"].winfo_y()
             v["mini"] = False
             v["w"], v["h"] = int(w), int(h)
-            v["win"].geometry(f"{v['w']}x{v['h']}+{int(x)}+{int(y)}")
+            x = max(self._vx, min(int(x), self._vx + self._vw - v["w"] - 4))
+            y = max(self._vy, min(int(y), self._vy + self._vh - v["h"] - 4))
+            v["win"].geometry(f"{v['w']}x{v['h']}+{x}+{y}")
             v["canvas"].config(width=v["w"], height=v["h"])
             self._viewer_chrome()
             self._viewer_render()
@@ -11607,7 +11637,9 @@ class LiveGlass:
                     self._viewer_zoom(1.0)
                 return
         if v.get("mini"):
-            self._viewer_min()          # 收起态：点条上任意处还原
+            # 收起条：按住拖它挪位置；展开靠右边的 ▴（原来点哪都展开，2026-11-30 格报）
+            v["drag"] = {"mode": "move", "sx": e.x_root, "sy": e.y_root,
+                         "wx": v["win"].winfo_x(), "wy": v["win"].winfo_y()}
             return
         # 边缘 / 四角：拖动改窗口大小（2026-11-06 用户要求）
         edge = self._viewer_edge_at(e.x, e.y)
@@ -11778,6 +11810,8 @@ class LiveGlass:
             return
         if key == "max":
             tip = "还原窗口" if v.get("maxed") else "铺满屏幕"
+        if key == "min":
+            tip = "展开" if v.get("mini") else "收起（只留顶栏）"
         c = v["canvas"]
         f = self.fonts.get(10)
         tw, th = f.measure(tip) + 24, 26
