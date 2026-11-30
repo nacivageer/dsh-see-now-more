@@ -97,7 +97,7 @@
 ## 日志
 
 - 2026-11-27 10:06 新建（等你定）。依据：上游 v0.2.9 的 `CHANGELOG.md`（`[0.2.0]` 在第 448 行、0.1.2–0.2.9 共 12 个版本）与本仓源码逐条对表（`src/tiers.js:38`、`src/pack.js:79`/`:158`、`Test-Path src\offload.js` = False、`src/index.js:211-229`、`src/index.js:1851`）。只读 + 写本文件，没动代码。
-- 2026-11-27 10:09 修正「托盘」判定：格指出本仓的等价物是主窗会话页标题左边的入口。核对为真——`client.js:19` 注册 `conversation.header.leading`，走 `src/open-window.js` 的三态开窗；判定表、「先不做」、「已等价」三处改口，托盘的残留差异收窄到「DSH 主窗自己也最小化时怎么点回来」。
+- 2026-11-27 10:09 修正「托盘」判定：指出本仓的等价物是主窗会话页标题左边的入口。核对为真——`client.js:19` 注册 `conversation.header.leading`，走 `src/open-window.js` 的三态开窗；判定表、「先不做」、「已等价」三处改口，托盘的残留差异收窄到「DSH 主窗自己也最小化时怎么点回来」。
 - 2026-11-27 10:19 相关：定位层面的另一份任务书 `docs/tasks/window-supervisor.md`（独立启动 / 重启 DSH / 回来自核）。两份并行，互不阻塞。
 - 2026-11-27 12:25 定口径（格：按你觉得合理的做）。`tierCurve` **二选一**（`docx` / `perceptual`），不搬上游的 `custom`；**只从 `see-now.json` 读、不进工具 schema**。offload 的 `imageTrigger` / `imageKeep` 同理走配置、不做 `action:"offload"` 的调用级入口，并补上上游的 30 秒节流与攒批理由。依据：上游 `_scratch/up-024` 的 `src/tool-spec.js`（参数表有 `tier`、无 `tierCurve`）、`src/tuning.js:210` / `:393`、`src/index.js:816`（`OFFLOAD_THROTTLE_MS = 30_000`）、`src/help.js:61-70`；本仓 `src/tuning.js:85-92` 的 `packStretch` 先例与 `test/tool-spec.test.mjs` 的预算守卫。
 - 2026-11-27 12:25 待办（挂在发版那笔，别漏）：`.40` 的第 1 步（对齐文档）补两处——① `docs/决策记录.md` 的「分发与版本」加一句「版本前缀跟 merge 基线走，不跟 cherry-pick 数量走；跟没跟上上游看断言集，不看版本号」；② `README.md` 的「维护状态与上游关系」补「分叉基线 v0.1.1，已选择性移植上游 0.2.x 的 …」。版本号本身不改，`.40` 仍是 `0.1.1-more.40`。决策会话：session-75d744a0。

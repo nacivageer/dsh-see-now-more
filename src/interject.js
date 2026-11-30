@@ -13,7 +13,7 @@
  * ## 为什么还要记"回没回"
  *
  * 光在插话那一刻说一遍不够：模型可能去取图了，回来时那段话已经不在上下文最前面。
- * 于是记一条**待回执**：下一次工具结果里如果还没带 `say`，就把"你还没回她"顶出来，
+ * 于是记一条**待回执**：下一次工具结果里如果还没带 `say`，就把"你还没回用户"顶出来，
  * 直到它回了为止。过期（3 分钟）就自己丢掉。
  */
 
@@ -61,7 +61,7 @@ const clip = (s, n = 80) => {
 
 /** 插话末尾那段固定要求（无引用 / 有引用两条路共用，保证「没有引用时逐字不变」）。 */
 const INSTRUCTION = '\n**先说话，再干活** —— 先回这一句。普通回复从 2026-11-26 起也会镜像进悬浮窗'
-  + '（能看见、但不会念），只有 `say` 会念出来；想让她听见就在下一次调用带 `say`：'
+  + '（能看见、但不会念），只有 `say` 会念出来；想让用户听见就在下一次调用带 `say`：'
   + '`see_now({ action:"watch", say: "…" })`，'
   + '要同时看一眼直接加在**同一次调用**里（`say` 在采集**之前**就写进流，字先出、画面后到）。';
 
@@ -120,7 +120,7 @@ export function splitImageMarkdown(text) {
 }
 
 /**
- * 浮窗消息投给会话时，**用户原话**单独发一条（`source.kind:"user"`）。
+ * 浮窗消息投给会话时，**用户消息**单独发一条（`source.kind:"user"`）。
  *
  * 2026-11-26 用户要求：浮窗发的话要在 DSH 主窗显示成**用户的聊天气泡**，而不是
  * 「收到执行请求」触发卡；只有这样引用块才会按 Markdown 渲染。原话保持逐字不变
@@ -158,7 +158,7 @@ export function relaySendText({ text = '', images = [], fallback = '' } = {}) {
  * 单独一条而不是塞进原话里：塞进去会让一大段插件指令变成用户的聊天气泡内容。
  * 这条仍会以「触发卡」形式出现在主窗，但它不是用户的话。
  *
- * @param {string} text 用户原话
+ * @param {string} text 用户消息
  * @param {{at?:number|null}} [o]
  */
 export function relayInstruction(text, { at = null } = {}) {
@@ -183,7 +183,7 @@ export function relayInstruction(text, { at = null } = {}) {
  * 2026-11-26：带引用时**引用块原样放最前**、不参与 200 字截断 —— 否则 DSH 主窗
  * 只看到 `[看屏幕·用户插话] 「> …」`，长引用还会被截掉，等于只在浮窗里有效。
  *
- * @param {string} text 用户原话（可能以 `> ` 引用块开头）
+ * @param {string} text 用户消息（可能以 `> ` 引用块开头）
  * @param {{at?:number|null}} [o] `at` 是收到的墙钟时刻（写进抬头，便于对时）
  */
 export function interjectNote(text, { at = null } = {}) {
@@ -203,7 +203,7 @@ export function interjectNote(text, { at = null } = {}) {
 }
 
 /**
- * 工具结果末尾的"你还没回她"。
+ * 工具结果末尾的"你还没回用户"。
  *
  * @param {{answered?:boolean, now?:number}} [o] `answered` = 这次调用带了 `say`
  * @returns {string} 没有待回执 / 已回 → 空串

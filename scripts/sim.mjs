@@ -41,7 +41,7 @@ for (let i = 0; i < args.length; i += 1) {
   const eq = body.indexOf('=');
   const k = eq >= 0 ? body.slice(0, eq) : body;
   let v = eq >= 0 ? body.slice(eq + 1) : undefined;
-  // 只有 --out 允许用空格给值（路径里带 = 会麻烦）；其余一律 --k=v
+  // 只有 --out 允许用空给值（路径里带 = 会麻烦）；其余一律 --k=v
   if (v === undefined && k === 'out' && i + 1 < args.length) v = args[++i];
   if (k === 'out') { outDir = v ?? outDir; continue; }
   // `--band=0.84,1,0.1` 或 `--band=auto`：字幕带（比例 / 自动定位），不是数字，单独拆

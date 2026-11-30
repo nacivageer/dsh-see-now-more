@@ -188,7 +188,7 @@ def test_watchdog(tmp):
 
 
 def test_card_follows_toggle(tmp):
-    """设置卡（主窗的 owned window）也得跟着开关 —— 2026-11-27 格问的。
+    """设置卡（主窗的 owned window）也得跟着开关 —— 2026-11-27 问的。
 
     关掉置顶后卡片也应退出 topmost 带（别的应用能盖住），但仍要 lift 在自己主窗上面，
     不能点一下主窗就把设置卡压住。

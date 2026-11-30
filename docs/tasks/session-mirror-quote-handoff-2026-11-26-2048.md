@@ -25,7 +25,7 @@
    `format_quote_text` 与 DSH `formatQuoteText` 同形）+ `window.py`：主窗右键菜单、引号 chip、
    退格/Delete 删除、发送拼装、气泡引用段（主窗 + 回顾窗，2px 竖条 + `#a9c4e0`、摘要 2 行
    预算含引用行）；`scripts/check-quote.py` 无 GUI harness。
-3. **relay 改投递（2026-11-26 20:0x，格选 B）**：浮窗消息拆两条 —— 原话 `source.kind:"user"`
+3. **relay 改投递（2026-11-26 20:0x，选 B）**：浮窗消息拆两条 —— 原话 `source.kind:"user"`
    （主窗显示成**用户气泡**、引用按 Markdown 渲染）+ 说明 `source.kind:"see-now"`（仍是
    「收到执行请求」触发卡）。relay 代投的消息 id 落 `relay-user-ids.json`（最近 200 条），
    mirror 的 live / 回填都跳过，防回灌。

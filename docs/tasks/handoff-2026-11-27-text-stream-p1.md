@@ -11,7 +11,7 @@
 
 ## 已完成（按 commit）
 
-1. `cb178f5` 闸门 `src/text-events.js`：归一化 / bigram / 预算 / `createTextGate`；`confirmGapMs` 默认 **900**（临时值，格定，定值等实测）。
+1. `cb178f5` 闸门 `src/text-events.js`：归一化 / bigram / 预算 / `createTextGate`；`confirmGapMs` 默认 **900**（临时值，定，定值等实测）。
 2. `ff393bc` 条带 OCR：`src/text-band.js`（几何 / rgb24→BGRA / `tidyOcrLine` / 配置）、`src/text-stream.js`（1 fps 抽帧、忙时丢帧、失败 60 秒冷却）、`pipeline.push()` 的 `onFrame` 钩子、`--mode text` 的 sidecar、`dshRuntimePythons()`。
 3. `5270284` 交付 + 账：`unreadSince()` 水位、`takeText()` 三处共用、`sheet.textLines/textStats`、`textLinesText()` 渲染、「屏幕文字」唤醒段、`textCoverage`。
 

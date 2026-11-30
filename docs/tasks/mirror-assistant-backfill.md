@@ -45,7 +45,7 @@
 
 ## 日志
 
-- 2026-11-26 21:40 新建（进行中）。依据：交接文「P2」+ 代码里两处缺口（关窗不写、回填只取 user）；格选「P2-②」。未动代码。
+- 2026-11-26 21:40 新建（进行中）。依据：交接文「P2」+ 代码里两处缺口（关窗不写、回填只取 user）；选「P2-②」。未动代码。
 - 2026-11-26 21:41 代码 / 单测 / 文档完成（未提交，等实机验收）：
   - `src/mirror.js`：新增 `assistantTextOf` / `normText` / `saidCovers` / `scanAssistantTexts` /
     `assistantAlreadyInStream`；`onAssistant()` 关窗也写、`mid`+`origin`+事件时间；`advanceTo`
@@ -89,7 +89,7 @@
   （截图 `_scratch/assistant-mirror-live-append.png`）。窗口侧确实不用改。
   同时把「收起态回填会弹一次通知」这条已知边界写进 `docs/机制.md`（要动共用 `window.py`，不修）。
 - 2026-11-26 22:15 **真机验收**（格重启 DSH，`.31` 生效）：启动回填 `wrote 0 users + 6 assistant`；
-  格 22:17 那句在主窗发、窗关着，被 live 镜像成 `:1156`；开窗看回填的模型气泡与用户气泡按时间排对
+  22:17 那句在主窗发、窗关着，被 live 镜像成 `:1156`；开窗看回填的模型气泡与用户气泡按时间排对
   （`_scratch/assistant-mirror-real-restart.png`）；`verify_after_restart.mjs` PASS。
   B：把绑定换到不存在的会话再换回来，触发 `wrote 0 users + 0 assistant`（9 条镜像不变、0 重复 mid）。
 - 2026-11-26 22:20 **提交 + tag + prerelease**：commit `a389d49`（11 个路径，`git show --stat` 核过）、

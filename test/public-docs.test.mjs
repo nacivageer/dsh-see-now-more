@@ -13,24 +13,31 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ROOT = join(import.meta.dirname, '..');
 
-/** 会公开的文档；docs/tasks 下的交接文是历史工作笔记，不在守卫范围。 */
+/** 会公开的文档；docs/tasks 下的交接文也算（仓库公开，交出去就是公开的）。 */
+const TASK_DIR = join(ROOT, 'docs', 'tasks');
 const FILES = [
   'CHANGELOG.md',
   'README.md',
   'INSTALL.md',
+  'AGENTS.md',
   'docs/机制.md',
+  'docs/实测.md',
   'docs/决策记录.md',
+  ...readdirSync(TASK_DIR).filter((f) => f.endsWith('.md')).sort()
+    .map((f) => `docs/tasks/${f}`),
 ];
 
 /** 私人称呼 + 决策归属 / 日期 / 原话；`她` 指用户时也不行。 */
 const PATTERNS = [
   { re: /格(亲测|实测|要的|定的|定[:：]|说|问|指出|的原话)/, why: '私人称呼 + 决策归属' },
   { re: /格[ 　]?20\d\d/, why: '私人称呼 + 日期' },
+  { re: /格(选|要求|原话)/, why: '私人称呼 + 动作' },
+  { re: /格的原/, why: '私人称呼 + 所有格' },
   { re: /(用户|她)的原话/, why: '私人引语' },
   { re: /用户原话/, why: '私人引语（relay 里叫「用户消息」）' },
   { re: /她(?!们)/, why: '第三人称指代用户（公开文档写「用户」）' },

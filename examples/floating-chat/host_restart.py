@@ -451,7 +451,7 @@ def perform_restart(
 
     `wait_idle_sec`：**默认 None = 不设上限**。2026-11-27 真机第一次跑通后改的 ——
     原来的 15 分钟上限会让「点了没成」变成常态：一个长回合就能吃掉它，而等待期间
-    窗口什么也没做错。等待是常态，放弃才需要理由（DSH 不在了 / 她再点一次取消）。
+    窗口什么也没做错。等待是常态，放弃才需要理由（DSH 不在了 / 用户再点一次取消）。
     """
     see = Path(see or see_dir())
     say = notify or (lambda _t: None)
@@ -486,7 +486,7 @@ def perform_restart(
 
     # 1) 等空闲：正在跑的回合会被这一刀掐断。
     #    **上限默认不设**：回合长度不可预知，而等待本身没有代价（窗口线程不占人）；
-    #    只有「DSH 不在了」或「她再点一次」才该退出等待。
+    #    只有「DSH 不在了」或「用户再点一次」才该退出等待。
     if wait_idle and p["busyTurns"]:
         intent.update({"phase": "waiting-idle", "busyTurns": len(p["busyTurns"])})
         write_json(see / RESTART_FILE, intent)
@@ -543,7 +543,7 @@ def perform_restart(
     if rec is None:
         # **旧版插件不写 host.json**：升级到本版之后的**第一次**重启就会撞上这条路
         # （正在跑的宿主还是旧代码，它没有写坐标的能力）。这时进程起来了就不是失败 ——
-        # 只是"没法自核版本"，要如实说，别报成 host-not-back 让她以为 DSH 没回来。
+        # 只是"没法自核版本"，要如实说，别报成 host-not-back 让用户以为 DSH 没回来。
         proc_alive = getattr(proc, "poll", lambda: 0)() is None
         spawned_pid = getattr(proc, "pid", None)
         # 只认**这一条**新进程的窗口；按标题泛匹配会把浏览器里带 "DeepSeek" 的页面也算进来

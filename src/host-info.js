@@ -231,8 +231,7 @@ export function finishRestart({ dir, hostPid = process.pid, version = '?', now =
  * 把回执送进会话时用的那一句。**纯函数**。
  *
  * 为什么要送：重启完成后，回执原先只写进 `chat.jsonl` 和 `restart.json` ——
- * 窗里看得见、模型看不见，得靠下一次主动 `status` 去要（2026-11-27 格指出：
- * 「你居然不是自动从窗里收回执的吗」）。闭环应该是重启回来的这一版**自己说一句**。
+ * 窗里看得见、模型看不见，得靠下一次主动 `status` 去要（2026-11-27 指出）。闭环应该是重启回来的这一版**自己说一句**。
  */
 export function restartWakeText(receipt) {
   const t = String(receipt ?? '').trim();

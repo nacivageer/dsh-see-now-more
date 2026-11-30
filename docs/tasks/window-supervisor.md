@@ -22,7 +22,7 @@
 
 ## 为什么这件事值得单开一份
 
-- 痛点原话（格，2026-11-27）：「我其实很烦自己手动重启 dsh」。改完插件必须重启才生效，而重启只能人手做——模型所在的回合跟着进程一起死，**谁都不能重启自己**。
+- 痛点（2026-11-27）：手动重启 dsh 很烦。改完插件必须重启才生效，而重启只能人手做——模型所在的回合跟着进程一起死，**谁都不能重启自己**。
 - 所以要有一个**不属于 DSH 进程树**的进程：它活着，才能把 DSH 关掉再拉起来。现有窗正好是 `detached: true` 起的（`src/window.js:495`）——这是这件事唯一一个现成的前提。
 - 与上游差距那份无关：那份是「补哪些上游功能」，这份是「它到底是什么东西」。两份并行，互不阻塞。
 
@@ -85,7 +85,7 @@
 
 还剩一件（不是功能）：
 
-- 发版（tag + Release）等她点头；`-more.N` 是预发布，Release 标 prerelease。代码已 commit
+- 发版（tag + Release）等用户点头；`-more.N` 是预发布，Release 标 prerelease。代码已 commit
   `4aa3fd9`，`main` 领先 tag 是本仓常态（见 `docs/决策记录.md` 的发版六步）。
 
 ## 真机第二轮（2026-11-27 11:42，`.39` 已在 profile）
@@ -103,12 +103,12 @@
 ## P2（降级，不挡 P1）
 
 - **独立启动**：一个 `.lnk` / `.bat` 拉起 `window.py`，不依赖 DSH；连不上宿主时给「DSH 没开，要我拉起来吗」，而不是静默空转。只在「连窗也关掉了、又想不手开 DSH」时才有用。
-- **跟着静默启动宿主 —— 判定：不做**（格 2026-11-27 收，11-27 10:55 验完）。桌面端没有静默启动：
+- **跟着静默启动宿主 —— 判定：不做**（2026-11-27 收，11-27 10:55 验完）。桌面端没有静默启动：
   - `lib/main.js:20405` 全文件唯一读命令行开关的地方是 `--updated`，没有 `--hidden` / `--minimized`；
   - `lib/main.js:21515-21521` `enterWorkspace({activate=true})` → `window.show()`，启动路径 `openInitialWindow()` 不传 `activate`，所以窗口必亮；
   - 中文文案（`:13072-13206`）里没有「启动时最小化 / 开机自启 / 托盘设置」这类开关；
   - 备选「起 headless 主机代替」也被 `:13127` 的 `startupAddressInUse` 堵死：桌面端与 `dsh web` **不能同时跑**；
-  - 只剩「起了再从外面 `ShowWindow(SW_HIDE)` 藏掉」，要为一次闪窗维护一套跟窗口逻辑漂移的 hack，格 10:55 说「算了」。
+  - 只剩「起了再从外面 `ShowWindow(SW_HIDE)` 藏掉」，要为一次闪窗维护一套跟窗口逻辑漂移的 hack，10:55 说「算了」。
   - 结论：从窗拉起 DSH 时，**接受它弹一下**。
 - **常驻形态**（托盘 / 热键）：要等独立启动真做了再说；现在判过不搬上游的托盘。
 
@@ -134,24 +134,24 @@
 
 ## 日志
 
-- 2026-11-27 10:19 新建（等你定）。依据：格的定位（不 fork、要能修 DSH 自己、烦手动重启）+ 本轮核对（`src/window.js:495`、`src/chat.js:31`、`src/index.js:1609`、`dshmarket/lib/restart.js`、`src` 里 restart 0 命中、`H:\DSH\Current\DeepSeek Harness.exe`）。未动代码。
-- 2026-11-27 10:29 收窄范围：格指出「关掉 DSH 之后还想问」这条用**交接文**就够，不需要窗里再挂一个模型通道。所以 A（窗直连 provider）/ B（headless 会话）两支**不做了**，本任务书只剩「重启 DSH + 回来自核」；离线期间的说明由 `docs/offline-card.md` 承担。
+- 2026-11-27 10:19 新建（等你定）。依据：定位（不 fork、要能修 DSH 自己、烦手动重启）+ 本轮核对（`src/window.js:495`、`src/chat.js:31`、`src/index.js:1609`、`dshmarket/lib/restart.js`、`src` 里 restart 0 命中、`H:\DSH\Current\DeepSeek Harness.exe`）。未动代码。
+- 2026-11-27 10:29 收窄范围：指出「关掉 DSH 之后还想问」这条用**交接文**就够，不需要窗里再挂一个模型通道。所以 A（窗直连 provider）/ B（headless 会话）两支**不做了**，本任务书只剩「重启 DSH + 回来自核」；离线期间的说明由 `docs/offline-card.md` 承担。
 - 2026-11-27 10:39 交接卡迁到全局：`C:\Users\Administrator\.dsh\offline-card.md`（模板 `~/.dsh/templates/offline-card.md`），本区 `docs/offline-card.md` 删除；规则同步写进全局 `AGENTS.md` 的动作反射，本区不再重复。
 - 2026-11-27 10:41 砍掉「独立启动」：交接卡落到全局 `C:\Users\Administrator\.dsh\offline-card.md` 之后，格关 DSH 时不再需要窗里有模型；而窗平时一直开着（detached），重启的执行端已经在场。所以 P1 从三件减到两件，独立启动与常驻形态并入 P2。
 - 2026-11-27 10:51 补「跟着静默启动宿主」（格提）：从窗启动时可让 DSH 一起起来但不出主窗、不抢焦点。选项 hostStart: ask|silent|never，默认 ask；同一个姿态也管 P1 重启回来时的样子。桌面端是否支持静默启动**待验**，备选是拉起 headless 主机连它。
-- 2026-11-27 10:55 验完并否掉「跟着静默启动」：桌面端无静默启动（唯一 argv 开关是 --updated；启动路径 enterWorkspace 默认 show），headless 备选被 startupAddressInUse 堵死（桌面端与 dsh web 不能同时跑）。剩下的外部隐藏窗口 hack 不值得维护，格说「算了」。从窗拉起 DSH 时接受弹一下。
+- 2026-11-27 10:55 验完并否掉「跟着静默启动」：桌面端无静默启动（唯一 argv 开关是 --updated；启动路径 enterWorkspace 默认 show），headless 备选被 startupAddressInUse 堵死（桌面端与 dsh web 不能同时跑）。剩下的外部隐藏窗口 hack 不值得维护，说「算了」。从窗拉起 DSH 时接受弹一下。
 - 2026-11-27 11:16 HMR 试完，判不可用（详见 `docs/决策记录.md` 同名小节）：不是 combo bundle；`--expose-internals` 已满足；默认 `ignored` 含 `node_modules`，覆盖后重启仍不重载。四处改动已回滚，插件副本与源码一致（`.38`）。这条不改变 P1，反而更说明「重启要自动化」而不是「靠热载绕过」。
-- 2026-11-27 11:22 开工 P1（格选 A）。读宿主 `lib/main.js` 得到三条硬事实：①生产构建没有「重启应用与 Host」菜单项（只在 development 里加），②关窗只 hide 到托盘、不退出，③`app.relaunch()` 只对主进程自己可见。所以执行端定为**窗口**，按 `host.json` 的坐标杀 + 拉起。
+- 2026-11-27 11:22 开工 P1（选 A）。读宿主 `lib/main.js` 得到三条硬事实：①生产构建没有「重启应用与 Host」菜单项（只在 development 里加），②关窗只 hide 到托盘、不退出，③`app.relaunch()` 只对主进程自己可见。所以执行端定为**窗口**，按 `host.json` 的坐标杀 + 拉起。
 - 2026-11-27 11:24 砍掉「走 outbox 发起」的原方案：outbox 是「窗口 → 插件」，插件住在要重启的进程里，只能转手；改为窗口直接执行、`restart.json` 记意图与相位。工具契约与 outbox 线格式未动。
 - 2026-11-27 11:26 两处安全判定：**杀进程不用 `/T`**（窗口在 Electron 进程树里，`/T` 会把自己一起收掉，重启只做一半）；**spawn 必须剥 `ELECTRON_RUN_AS_NODE`**（本机实测宿主带 `=1`，原样继承会拉起一个 node、没有面板）。
 - 2026-11-27 11:27 落地并离线验收：`src/host-info.js`（host.json + 回执收敛）、`host_restart.py`（编排 + CLI `--check`）、`window.py` 设置页「重启 DSH」、`test/host-info.test.mjs`、`scripts/check-restart.py`（含 detached 假窗口必须活下来）。`node --test` 全绿。
 - 2026-11-27 11:35:52 真机第一轮（`.38` 副本，坐标走窗口标题兜底）：点按钮时那一轮还在跑 → 等到 11:35:25 回合结束才动手 → 杀掉 91168、spawn 94112；**新 Electron 的父进程是窗口 92276**，窗口没被收掉。但窗口等了 120 秒没等到 `host.json`（`.38` 没这段代码），11:37:53 误报 `host-not-back`。
 - 2026-11-27 11:37:37 `install-dev` 把 `.39` 装进 profile（包外备份 `2026-11-27T03-37-37-510Z`）；正在跑的宿主仍是旧代码，回执要等下一次重启。
-- 2026-11-27 11:43 修误报 + 改等待口径：进程起来了但写不出自核记录时报告 `degraded`（相位 `launched-legacy`），不再判失败；等空闲**不设上限**（`wait_idle_sec=None`，新相位 `waiting-idle`），要掐断当前回合用 `--force`。原因是「回合内点按钮、又在本回合等结果」是自锁——格 11:34 点出来的。
+- 2026-11-27 11:43 修误报 + 改等待口径：进程起来了但写不出自核记录时报告 `degraded`（相位 `launched-legacy`），不再判失败；等空闲**不设上限**（`wait_idle_sec=None`，新相位 `waiting-idle`），要掐断当前回合用 `--force`。原因是「回合内点按钮、又在本回合等结果」是自锁——11:34 点出来的。
 - 2026-11-27 11:46 重开窗（`87424`）加载最终 `window.py`；离线脚本复跑全过（含排队、旧版 degraded 两条）。
 - 2026-11-27 11:42:16 真机第二轮（`.39` 已在 profile）：11:41:43 点按钮、11:41:43 杀旧、11:41:57 新宿主写回 `host.json`（`hostPid 88436`），`restart.json` 收敛 `done`、`elapsedMs 14011`，回执进 `chat.jsonl`。新 Electron `94168` 的父进程仍是窗口 `87424` —— **窗口跨过两次重启**。旧宿主 pid 记成 `?`：升级前没有 `host.json`，下一次起才是完整的「A → B」。
-- 2026-11-27 11:52 补模型侧发起口（格指出的原点）：`see_now({action:"restart"})` 只写 `queued` 就返回，窗的新线程 `_watch_restart_requests` 每 2 秒看一次、回合结束后执行。离线：`node --test` 全绿、`check-restart.py` 26 条全过（含 by=agent 沿用）。
-- 2026-11-27 11:56 格指出回执没闭环（「你居然不是自动从窗里收回执的吗」）：原实现只写窗和 `restart.json`，模型要下一次 `status` 自己去要。改成新宿主启动时用 `wakeSession` 投一条「系统回执」进**排队时那个会话**（`run.agent.id` 优先，退回绑定）；`restartWakeText` 单测覆盖。`node --test` 479 全绿，已 install-dev，待下一次重启验自动收到。
+- 2026-11-27 11:52 补模型侧发起口（指出的原点）：`see_now({action:"restart"})` 只写 `queued` 就返回，窗的新线程 `_watch_restart_requests` 每 2 秒看一次、回合结束后执行。离线：`node --test` 全绿、`check-restart.py` 26 条全过（含 by=agent 沿用）。
+- 2026-11-27 11:56 指出回执没闭环：原实现只写窗和 `restart.json`，模型要下一次 `status` 自己去要。改成新宿主启动时用 `wakeSession` 投一条「系统回执」进**排队时那个会话**（`run.agent.id` 优先，退回绑定）；`restartWakeText` 单测覆盖。`node --test` 479 全绿，已 install-dev，待下一次重启验自动收到。
 - 2026-11-27 11:59 闭环真机成立：模型调 `see_now({action:"restart"})` → 窗等空闲（我这一轮在写文档，等了 49 秒）→ 11:59:03 杀 96124 → 拉起 97160 → 新宿主 96980 写回 host.json 并**主动把回执投进会话**（`restart.json` done，`elapsedMs 62043`）。新 Electron 的父进程是窗 90420 —— 第三次跨重启。
 - 2026-11-27 19:44 **状态更正**：交付时状态写「未发版」，实际这批代码（`4aa3fd9` / `5003a78` / `7d7c11c`）
   随 `v0.1.1-more.39` 就上线了（`git tag --contains 7d7c11c` → `.39/.40`，因此也在 `.41/.42`），
