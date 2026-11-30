@@ -343,6 +343,18 @@ def test_pointer_row(tmp):
         root.destroy()
 
 
+def test_round_corners_source():
+    """设置卡必须**抠**圆角：只把圆角画在黑色 Canvas 上，压在浅色窗口上四角是两块黑方块
+    （2026-11-30 格报的「丢失圆角框」）。和主窗 / 回顾窗同一套：Toplevel + Canvas 都用
+    KEY 色，`-transparentcolor` 把面板外的 KEY 像素抠掉。
+    """
+    src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+    body = src[src.index('def _open_settings'):src.index('def _settings_paint')]
+    assert 'attributes("-transparentcolor", KEY)' in body, (
+        '_open_settings 没设 -transparentcolor：圆角只是画出来的，压在浅色窗口上会露黑角')
+    assert 'bg=KEY' in body, '_open_settings 的 Toplevel / Canvas 底色不是 KEY，抠不干净'
+
+
 def test_dialog_owner(tmp):
     """弹窗的 Win32 owner 必须真的设到主窗上 —— 统一「弹窗跟随保持置顶」的前提。
 
@@ -424,6 +436,7 @@ def main():
             test_saved_offset(tmp)
             test_write_retry(tmp)
             test_pointer_row(tmp)
+            test_round_corners_source()
             test_dialog_owner(tmp)
     except Exception as exc:  # noqa: BLE001
         if 'Tcl' in repr(exc) or 'display' in repr(exc):
