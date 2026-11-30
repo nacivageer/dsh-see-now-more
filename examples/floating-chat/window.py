@@ -960,7 +960,7 @@ class LiveGlass:
         self.root.overrideredirect(True)
         self.root.title(self.name)
         # 置顶由 `see-now.json` 的 keepOnTop 定（默认开，设置页「保持置顶」改的就是它）。
-        # 关掉时主窗就是普通窗口：别的窗口能压上来，不必靠折叠腾地方（2026-11-27 格要的）。
+        # 关掉时主窗就是普通窗口：别的窗口能压上来，不必靠折叠腾地方（2026-11-27 要的）。
         self._topmost_on = keep_on_top_enabled(self._settings_read())
         self.root.attributes("-topmost", self._topmost_on)
         self.root.configure(bg=KEY)
@@ -1331,8 +1331,8 @@ class LiveGlass:
         `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` 硬顶一次：不抢焦点、不重绘。
 
         关掉（`see-now.json` 的 `keepOnTop: false`）时这一套整个停：只做一次
-        `HWND_NOTOPMOST`，之后主窗就是普通窗口，别的窗口能压上来 —— 这是 2026-11-27
-        格要的「不想置顶不必每次都折叠」。**关掉不等于藏起来**：它照常画、照常收消息，
+        `HWND_NOTOPMOST`，之后主窗就是普通窗口，别的窗口能压上来 —— 目的就是不想置顶时
+        不必每次都折叠。**关掉不等于藏起来**：它照常画、照常收消息，
         只是不再抢 z 序（折叠条同理）。
 
         **能力边界**：独占全屏下桌面不参与合成，任何普通窗口都盖不上去（只有 D3D hook
@@ -1398,7 +1398,7 @@ class LiveGlass:
         只改属性位：**开着**时「顶到同带最前面」仍交给 `_keep_on_top` 每 800ms 的那次
         `SetWindowPos`；关掉时一次 `HWND_NOTOPMOST` 就够，不需要反复顶。
 
-        设置卡也跟着这个值（2026-11-27 格问的「设置页不受保持置顶控制吗」）：它是主窗的
+        设置卡也跟着这个值（2026-11-27 反馈：设置页也要受保持置顶控制）：它是主窗的
         owned window（`transient`），不置顶时仍排在主窗上面，但别的应用能盖住它。
         设置卡开着时再 lift 一次卡 —— 开置顶那一瞬主窗可能先跳到卡上面。
 
@@ -9441,7 +9441,7 @@ class LiveGlass:
         #   关掉只影响折叠时弹不弹预览，历史 / 收藏 / 朗读都不受影响。
         # - 「保持置顶」也是窗自己的开关（`_keep_on_top` 每 800ms 现读）：关掉后主窗
         #   就是普通窗口，别的窗口能压上来 —— 不想让它挡着时不必再折叠腾地方
-        #   （2026-11-27 格要的）。折叠条同样不再置顶。
+        #   （2026-11-27 要的）。折叠条同样不再置顶。
         ("enabled", "屏幕读取", (True, False), {True: "开", False: "关"}, True,
          {True: "模型能看屏幕（watch / peek / region）",
           False: "关掉后一律拒绝；模型自己打不开，只有这里能开"}),
@@ -9459,7 +9459,7 @@ class LiveGlass:
           False: "别的窗口可以盖住它（不必再折叠腾地方）"}),
         # 「指针」和「屏幕读取」同属用户侧安全闸：会往屏幕上画东西并阻塞一次调用，
         # 模型自己打不开，只能在这张卡上开（`write-guard` 第一条）。默认关，点开即生效
-        # —— 宿主 `pointerEnabled()` 每次调用现读 see-now.json，不用重启。2026-11-30 格要的。
+        # —— 宿主 `pointerEnabled()` 每次调用现读 see-now.json，不用重启。2026-11-30 要的。
         ("pointer.enabled", "指针", (True, False), {True: "开", False: "关"}, False,
          {True: "屏幕上画圈、等你点（「指给我看」）",
           False: "关掉后一律拒绝；模型自己打不开"}),
@@ -9579,7 +9579,7 @@ class LiveGlass:
     def _settings_offset_saved(self):
         """上次拖到的卡片位置，记的是**相对悬浮窗左上角的偏移**（跨打开记着；坏值当没记过）。
 
-        2026-11-27 格定的口径：要保留的是**设置页相对悬浮窗**的位置，不是屏幕上的绝对坐标 ——
+        2026-11-27 定的口径：要保留的是**设置页相对悬浮窗**的位置，不是屏幕上的绝对坐标 ——
         悬浮窗挪到别的显示器，卡片跟着保持同一个相对位置，而不是留在原地。
 
         只认两个整数、不做范围判断 —— 范围交给 `_settings_paint`：它拿到**当次**的
@@ -9615,7 +9615,7 @@ class LiveGlass:
         except Exception:
             pass
         # 卡片是主窗的 owned window，且**跟随「保持置顶」**：关掉置顶时它也能被别的应用
-        # 盖住（2026-11-27 格问的「设置页不受保持置顶控制吗」）；owner 关系保证它仍排在
+        # 盖住（2026-11-27 反馈：设置页也要受保持置顶控制）；owner 关系保证它仍排在
         # 自己的主窗上面。细节见 `_dialogs_topmost`。
         self._dialogs_topmost(win)
         c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0, width=10, height=10)
@@ -9796,7 +9796,7 @@ class LiveGlass:
             yy[ci] = y1
             kind = r["kind"]
             if kind == "header":
-                # 小标题要和「说明文字」分开（格 2026-11-30 报：和选项下面的小字差不多）：
+                # 小标题要和「说明文字」分开（2026-11-30 报：和选项下面的小字差不多）：
                 # 12 号加粗 + 冷蓝，比设置标题（11 常规、近白）和 hint（10 灰）都显眼一档。
                 c.create_text(28, (y0 + y1) // 2, text=r["text"], anchor="w",
                               fill="#9dc1e8", font=f12b)
@@ -10796,7 +10796,7 @@ class LiveGlass:
         - owner（Win32 的 `GWLP_HWNDPARENT`）：owned window 永远在 owner 上面，于是点
           自己的主窗不会把弹窗压住；
         - `topmost` 只看配置：关掉置顶时弹窗也退出 topmost 带，别的应用能盖住它
-          （2026-11-27 格要求统一；以前弹窗一律无条件 topmost）。
+          （2026-11-27 要求统一；以前弹窗一律无条件 topmost）。
 
         **不用 Tk 的 `transient`**：它只给「Tk 自己管理」的窗设 owner，`overrideredirect`
         的窗是空操作（2026-11-27 实测 `GetWindow(GW_OWNER)=0`），还会让窗口在 master
@@ -11280,12 +11280,12 @@ class LiveGlass:
 
         宽窗槽 68、间距 30；窗口窄了槽缩到 44、间距缩到 18 —— 五颗始终都在，
         只是挤一点，别把 100% 藏起来让人找不到。
-        **收起态只留「展开 ▾」「铺满 □」「关闭 ✕」**（2026-11-30 格要的：和主对话窗那条
+        **收起态只留「展开 ▾」「铺满 □」「关闭 ✕」**（2026-11-30 要的：和主对话窗那条
         一样，展开是那颗 ▾，不是点条上任意处）。
         """
         v = self._viewer
         if v is not None and v.get("mini"):
-            # 收起条：展开 ▾ / 铺满 □ / 关闭 ✕（2026-11-30 格定的三颗）
+            # 收起条：展开 ▾ / 铺满 □ / 关闭 ✕（2026-11-30 定的三颗）
             return ("min", "max", "close"), 52, 18
         keys = ("100", "save", "min", "max", "close")
         slot = 68 if w >= 1000 else (52 if w >= 700 else 44)
@@ -11321,7 +11321,7 @@ class LiveGlass:
                     (cx + 12 * k / 1.0, cy + 13 * k / 1.0)], fill=col, width=wd)
         elif key == "min":
             # 方向和主窗标题栏那颗三角一致：正常态=收起→▴，收起态=展开→▾。
-            # 2026-11-30 格指出做反了：朝下是展开、朝上才是收起。
+            # 2026-11-30 指出做反了：朝下是展开、朝上才是收起。
             if v.get("mini"):
                 d.line([(cx - 9 * k, cy - 4 * k), (cx, cy + 5 * k),
                         (cx + 9 * k, cy - 4 * k)],
@@ -11747,7 +11747,7 @@ class LiveGlass:
         """鼠标在顶栏上移动：维护按钮 hover 和 350ms 后的小标签。
 
         **必须绑 `<Motion>`**（不是 `<B1-Motion>`）——2026-11-30 第一版绑错了，真机上
-        hover 永远不触发（只有调试钉住能出标签），格实测报「没生效」。
+        hover 永远不触发（只有调试钉住能出标签），实测报「没生效」。
         """
         v = getattr(self, "_viewer", None)
         if not v or v.get("drag"):
@@ -11820,7 +11820,7 @@ class LiveGlass:
             pass
 
     def _viewer_tip(self, key: str) -> None:
-        """按钮的悬浮说明小标签（2026-11-30 格要的）：画在顶栏下面，换按钮/离开就收。
+        """按钮的悬浮说明小标签（2026-11-30 要的）：画在顶栏下面，换按钮/离开就收。
 
         「100%」和「下载」光看图标/文字第一眼不确定是什么意思，所以五颗都配一句。
         """
@@ -12267,7 +12267,7 @@ class LiveGlass:
     def _escape(self, _e=None):
         """Esc：清气泡选区 → 关看图窗 → 收起「关联变更」输入行。
 
-        **不关整窗**（2026-11-30 格定：没必要让 Esc 关悬浮窗；关窗只走标题栏 ✕）。
+        **不关整窗**（2026-11-30 定：没必要让 Esc 关悬浮窗；关窗只走标题栏 ✕）。
         """
         if self._clear_sel():
             return "break"

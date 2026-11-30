@@ -203,7 +203,7 @@ def test_drag_and_repaint(tmp):
 
 
 def test_saved_offset(tmp):
-    """拖过的位置要**跨打开**记着，且记的是**相对悬浮窗**的偏移（2026-11-27 格定的口径）。
+    """拖过的位置要**跨打开**记着，且记的是**相对悬浮窗**的偏移（2026-11-27 定的口径）。
 
     上半截修的是「改选项弹回默认」，下半截是「关掉再开又回默认」：偏移写在
     `see-now.json` 的 `settingsCardOffset`，松手时落盘、打开时按主窗当前位置还原。
@@ -400,13 +400,13 @@ def test_viewer_round_source():
 
 
 def test_close_behavior_source():
-    """✕ 是唯一的关窗入口；Esc 不关整窗（格 2026-11-30 定：没必要）。
+    """✕ 是唯一的关窗入口；Esc 不关整窗（2026-11-30 定：没必要）。
 
     以前 `_escape` 最后调 `_close()`，输入框里的 Esc 还会因为焦点链把整窗关掉。
     """
     src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
     esc = src[src.index('def _escape'):src.index('def run(')]
-    assert '_close()' not in esc, 'Esc 又在关整窗了（格定：没必要，关窗只走 ✕）'
+    assert '_close()' not in esc, 'Esc 又在关整窗了（定：没必要，关窗只走 ✕）'
     close = src[src.index('def _close'):src.index('def _edge_at')]
     assert 'self._hide_bind_bar(save=False)' in close, (
         '✕ 关窗时没先把输入行高度收回去，geometry 会被记高')

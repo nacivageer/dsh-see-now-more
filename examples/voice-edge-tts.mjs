@@ -75,7 +75,7 @@ export async function attach(api, options = {}) {
   // **语音标记的参数**（2026-11-20 定，见 README「念出来之前」）：
   // 重读段走 `rate` / `volume` / `strongPitch`，其余部分用 `baseRate`（默认 +10%）——
   // 真人重读不是"只把重点拉长"，是**把非重点压缩**，对比靠 baseRate 自己出来
-  // （格 2026-11-20 的听感：「先别急着」该快、「输出」该重）。
+  // （2026-11-20 的听感：「先别急着」该快、「输出」该重）。
   // `‖` 换气口压到 `breathMs`；`~` 拖音整句放慢；`【急】/【柔】` 只补没显式写的键。
   // **加粗进语音前剥掉**；按词切段的旧参数（pauseMs / absorbMax / maxStrongChars 等）
   // 在 .19 之后已不参与朗读，保留只为兼容旧配置。
@@ -166,7 +166,7 @@ export async function attach(api, options = {}) {
 
   // edge 每段自己带 100–200ms 起止静音；两段拼起来就变成「的｜第」之间凭空多一个停顿。
   // 拼接前把首尾静音裁到 50ms（留一点，避免硬切）。**句末的重点字可以硬切**（尾部 0ms），
-  // 因为「忍不住叫出来」的尾音不能淡出、不能拖尾（格 2026-11-20）。
+  // 因为「忍不住叫出来」的尾音不能淡出、不能拖尾（2026-11-20）。
   const trimEdges = (file, tailKeepMs = 0.05) => {
     const outF = file.replace(/\.mp3$/, '-trim.mp3');
     const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', file,
@@ -186,7 +186,7 @@ export async function attach(api, options = {}) {
     // 注意：`|` 会在 `stripForSpeech` 里被换成空格（表格那条规则），所以气口用 `‖`。
     // 换气口**不切段**：先把 `‖` 换成逗号让引擎自己吐一口气，合成完再把内部静音
     // 压到 breathMs —— 切段会让后半句"重新开口"（句尾下落 + 新的起音），
-    // 就没有"弹簧按一下又弹回来"的连贯感了（格 2026-11-20 的判据）。
+    // 就没有"弹簧按一下又弹回来"的连贯感了（2026-11-20 的判据）。
     const hadBreath = String(ev.text).includes('‖');
     // **情绪前缀**（2026-11-20）：`【急】哇，小心！` / `【柔】唉，没事的。`
     // 只改语速/音量（走 SSML），不再靠切段：急 = 非重读段 +15%、重读段音量 +25%；
