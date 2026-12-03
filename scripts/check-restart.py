@@ -125,9 +125,11 @@ def main() -> int:
         old = start_fake(tmp, "1")
         print(f"旧：app {old['appPid']} / host {old['hostPid']} / 窗口 {old.get('survivor')}")
         said = []
+        speak_seen = []
         res = hr.perform_restart(
             see=tmp, spawn_cmd=[PY, "-c", FAKE_APP, str(tmp), "2", FAKE_HOST],
             wait_idle=False, kill_timeout=4, back_timeout=30, notify=said.append,
+            speak=lambda: speak_seen.append(hr.pid_alive(old["appPid"])),
             log=lambda m: print("  · " + m),
         )
         check("正常一轮：返回 ok", res.get("ok") is True, str(res.get("reason") or res.get("phase")))
@@ -145,6 +147,7 @@ def main() -> int:
               str(intent.get("phase")))
         check("正常一轮：窗口报了开始与拉起",
               any("关掉旧进程" in s for s in said) and any("已拉起" in s for s in said))
+        check("告别播报：旧进程退掉之后才播（一次）", speak_seen == [False], str(speak_seen))
         check("干净环境：ELECTRON_RUN_AS_NODE 被剥掉",
               "ELECTRON_RUN_AS_NODE" not in hr.clean_env({"ELECTRON_RUN_AS_NODE": "1", "PATH": "x"}))
         cleanup(tmp)
@@ -159,12 +162,15 @@ def main() -> int:
             "appPid": dead.pid, "hostPid": None, "cwd": str(tmp), "version": "ghost",
         })
         bystander = subprocess.Popen([PY, "-c", "import time; time.sleep(30)"])
+        spoke = []
         try:
             res = hr.perform_restart(see=tmp, spawn_cmd=[PY, "-c", "pass"], wait_idle=False,
-                                     back_timeout=5, log=lambda _m: None, notify=lambda _t: None)
+                                     back_timeout=5, log=lambda _m: None, notify=lambda _t: None,
+                                     speak=lambda: spoke.append(1))
             check("坏坐标：拒绝并说明原因",
                   res.get("ok") is False and "appPid" in str(res.get("reason")), str(res.get("reason")))
             check("坏坐标：没有误杀别的进程", hr.pid_alive(bystander.pid))
+            check("坏坐标：不播告别", spoke == [], str(spoke))
         finally:
             bystander.kill()
         for f in ("host.json", "restart.json"):
@@ -191,12 +197,15 @@ def main() -> int:
             "session-x": {"state": "running", "startedAt": int(time.time() * 1000)},
         })
         t0 = time.time()
+        spoke = []
         res = hr.perform_restart(see=tmp, spawn_cmd=[PY, "-c", "pass"], wait_idle=True,
                                  wait_idle_sec=2, kill_timeout=4, back_timeout=3,
-                                 log=lambda _m: None, notify=lambda _t: None)
+                                 log=lambda _m: None, notify=lambda _t: None,
+                                 speak=lambda: spoke.append(1))
         check("等空闲：超时就放弃，不动进程",
               res.get("ok") is False and res.get("reason") == "wait-idle-timeout", str(res.get("reason")))
         check("等空闲：旧进程没被动过", hr.pid_alive(app["appPid"]), f"{time.time() - t0:.1f}s")
+        check("等空闲：没杀进程就不播告别", spoke == [], str(spoke))
         (tmp / "turn-state.json").unlink(missing_ok=True)
         cleanup(tmp)
 
@@ -268,6 +277,38 @@ def main() -> int:
               str(intent.get("queuedAt")))
         check("会话排队：这一轮仍然真的重启了", res.get("ok") is True, str(res.get("reason")))
         cleanup(tmp)
+
+        # --- 8：重启告别的开关与缓存判据（纯函数，不碰进程）-------------------
+        check("告别开关：缺省开", hr.restart_bye_enabled({}) is True)
+        check("告别开关：null 关", hr.restart_bye_enabled({"restartBye": None}) is False)
+        check("告别开关：false 关", hr.restart_bye_enabled({"restartBye": False}) is False)
+        check("告别开关：空串关", hr.restart_bye_enabled({"restartBye": "   "}) is False)
+        check("告别开关：字符串开", hr.restart_bye_enabled({"restartBye": "等我回来"}) is True)
+        check("告别开关：类型写错按开", hr.restart_bye_enabled({"restartBye": 123}) is True)
+        check("告别缓存：没有 wav 时返回 None", hr.restart_bye_wav(tmp) is None)
+        wav = tmp / hr.BYE_FILE
+        wav.write_bytes(b"\0" * 2048)
+        check("告别缓存：正常大小可用", hr.restart_bye_wav(tmp) == wav)
+        wav.write_bytes(b"\0" * 10)
+        check("告别缓存：太小的当没有", hr.restart_bye_wav(tmp) is None)
+        wav.unlink(missing_ok=True)
+
+        # --- 9：告别缓存与当前声音档的匹配（切完档立刻重启时，窗靠它决定等不等） ---
+        bye_home = tmp / "bye-home"
+        (bye_home / "see-now").mkdir(parents=True, exist_ok=True)
+        hr.write_json(bye_home / "voice.json", {})
+        check("告别匹配：没配声音 → 放行（不拖慢重启）",
+              hr.bye_matches_voice(bye_home / "see-now") is True)
+        hr.write_json(bye_home / "voice.json", {"adapter": "C:/a/voice-edge.mjs"})
+        hr.write_json(bye_home / "see-now" / "restart-bye.json",
+                      {"fingerprint": "1|x|C:/a/voice-edge.mjs|none|{}"})
+        check("告别匹配：同一档 → 匹配", hr.bye_matches_voice(bye_home / "see-now") is True)
+        hr.write_json(bye_home / "see-now" / "restart-bye.json",
+                      {"fingerprint": "1|x|C:/a/voice-sapi.mjs|none|{}"})
+        check("告别匹配：换了一档 → 不匹配", hr.bye_matches_voice(bye_home / "see-now") is False)
+        (bye_home / "see-now" / "restart-bye.json").unlink(missing_ok=True)
+        check("告别匹配：还没生成缓存 → 不匹配（等宿主生成）",
+              hr.bye_matches_voice(bye_home / "see-now") is False)
     except Exception as e:  # noqa: BLE001
         print(f"ERROR {type(e).__name__}: {e}")
         cleanup(tmp)

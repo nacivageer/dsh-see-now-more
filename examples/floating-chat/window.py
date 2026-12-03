@@ -10292,6 +10292,32 @@ class LiveGlass:
                 pass
             time.sleep(2.0)
 
+    def _say_restart_bye(self) -> None:
+        """杀完旧进程后播一句「我等 dsh 重启好了再说」。
+
+        **为什么由窗播**：它不在 DSH 进程树里，宿主这一刀下去正在念的那句已经断了；
+        wav 是宿主活着时按当前声音档预渲染的（见 `src/restart-bye.js`），音色一致、
+        零延迟。播放走 winsound，异步、不挡重启；缓存不在 / 用户关掉播报就静默。
+        """
+        try:
+            import sys
+            here = str(Path(__file__).resolve().parent)
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import host_restart
+            if not host_restart.restart_bye_enabled(self._settings_read()):
+                return
+            wav = host_restart.restart_bye_wav()
+            if not wav:
+                return
+            import winsound
+            winsound.PlaySound(
+                str(wav),
+                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+            )
+        except Exception:
+            pass   # 一句告别不值得把重启流程搅乱
+
     def _restart_worker(self, by: str = "window") -> None:
         """后台跑完整条重启。**只写文件**（append_notice / restart.log），不碰 Tk。"""
         log_path = cache_dir() / "restart.log"
@@ -10313,7 +10339,7 @@ class LiveGlass:
             # 用 15 分钟封顶会让长回合变成"点了没成"；等待期间窗口什么都不用做。
             res = host_restart.perform_restart(
                 wait_idle=True, wait_idle_sec=None, back_timeout=120, by=by,
-                notify=append_notice, log=_log)
+                notify=append_notice, log=_log, speak=self._say_restart_bye)
             if not res.get("ok"):
                 append_notice("重启 DSH 没成：" + str(res.get("reason") or res.get("phase") or "未知原因")
                               + "（细节见 ~/.dsh/see-now/restart.log）")

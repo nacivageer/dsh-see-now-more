@@ -40,6 +40,11 @@ HOST_FILE = "host.json"
 RESTART_FILE = "restart.json"
 TURN_FILE = "turn-state.json"
 PLUGIN_ERROR = "plugin-error.log"
+#: 宿主活着时预渲染的重启告别（见 `src/restart-bye.js`）；窗杀完旧进程后用 winsound 播
+BYE_FILE = "restart-bye.wav"
+#: 重启前最多等多久让告别缓存跟上当前声音档（秒）。宿主每 2 秒比对一次指纹，
+#: 再算上合成时间；切完档立刻点重启时，这 2–8 秒就是「听到新嗓子」与「听到旧嗓子」的差别。
+BYE_WAIT_SEC = 8.0
 
 #: 继承给新进程会改行为的变量（`host.json` 的 `poison` 是同一份名单，以文件为准）
 POISON_ENV = ("ELECTRON_RUN_AS_NODE", "ELECTRON_NO_ATTACH_CONSOLE")
@@ -83,6 +88,68 @@ def write_json(path: Path, value: dict) -> None:
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+# ---------------------------------------------------------------- 重启告别
+#
+# 宿主活着时把一句话渲染成 `restart-bye.wav`；窗杀完旧进程、新进程还没起来的那几秒，
+# 用窗自己的进程播它（`winsound`）。**为什么必须这样**：正在念的那句和宿主在同一个
+# 进程树里，杀宿主就是硬切；窗是 `detached` 起的、重启全程都在，但窗没有 TTS 引擎，
+# 所以声音必须提前渲染好（见 `docs/决策记录.md`「重启前的告别」）。
+
+
+def restart_bye_enabled(cfg) -> bool:
+    """重启告别播报的开关（`~/.dsh/see-now.json` 的 `restartBye`）。
+
+    缺省 = 开；`null` / `false` / 空串 = 关；类型写错按开（宿主那边会报 warn 并回默认）。
+    窗自己判一次，是因为缓存可能还在而用户刚把播报关掉。
+    """
+    if not isinstance(cfg, dict):
+        return True
+    if "restartBye" not in cfg:
+        return True
+    v = cfg.get("restartBye")
+    if v is None or v is False:
+        return False
+    if isinstance(v, str):
+        return bool(v.strip())
+    return True
+
+
+def restart_bye_wav(see: Path | None = None) -> Path | None:
+    """宿主预渲染的 wav 在哪；不存在 / 太小就当没有（写了一半的文件不能播）。"""
+    try:
+        p = Path(see or see_dir()) / BYE_FILE
+        return p if p.is_file() and p.stat().st_size > 1000 else None
+    except OSError:
+        return None
+
+
+def _voice_path(see: Path) -> Path:
+    """`voice.json` 在 DSH_HOME 根上（和 `see-now/` 同级）。"""
+    p = Path(see).parent / "voice.json"
+    if p.exists():
+        return p
+    return Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh")) / "voice.json"
+
+
+def bye_matches_voice(see: Path | None = None) -> bool:
+    """告别缓存是不是**当前声音档**那一版（切完档立刻点重启时，窗要等它跟上）。
+
+    比较 `restart-bye.json` 指纹里的适配器路径与 `voice.json` 的 `adapter`：
+    - 没有 `voice.json` / 没配适配器 → True（没开声音，不必等）；
+    - 没生成过缓存 → False（等宿主生成；超时就照旧播现有缓存）。
+    """
+    see = Path(see or see_dir())
+    cfg = read_json(_voice_path(see)) or {}
+    adapter = str(cfg.get("adapter") or "").strip()
+    if not adapter:
+        return True
+    meta = read_json(see / "restart-bye.json") or {}
+    parts = str(meta.get("fingerprint") or "").split("|")
+    if len(parts) < 3:
+        return False
+    return os.path.normcase(parts[2].strip()) == os.path.normcase(adapter)
 
 
 # ---------------------------------------------------------------- 进程判活
@@ -440,6 +507,8 @@ def perform_restart(
     kill_timeout: float = 20.0,
     back_timeout: float = 120.0,
     notify=None,
+    speak=None,
+    wait_bye_sec: float = BYE_WAIT_SEC,
     log=print,
     now=time.time,
     plan_override: dict | None = None,
@@ -452,9 +521,16 @@ def perform_restart(
     `wait_idle_sec`：**默认 None = 不设上限**。2026-11-27 真机第一次跑通后改的 ——
     原来的 15 分钟上限会让「点了没成」变成常态：一个长回合就能吃掉它，而等待期间
     窗口什么也没做错。等待是常态，放弃才需要理由（DSH 不在了 / 用户再点一次取消）。
+
+    `speak`：旧进程真的退掉之后调一次（窗用它播预渲染的「我等 dsh 重启好了再说」）。
+    失败由调用方兜住 —— 一句告别不能把重启挡下来。
+
+    `wait_bye_sec`：杀进程前最多等多久让告别缓存跟上当前声音档。切完档立刻点重启时，
+    宿主每 2 秒一次的指纹检查还没换完档；不等就会播上一档的声音（2026-12-04 实报）。
     """
     see = Path(see or see_dir())
     say = notify or (lambda _t: None)
+    do_speak = speak or (lambda: None)
     started = int(now() * 1000)
     p = plan_override or plan(see)
     log(plan_text(p))
@@ -510,6 +586,19 @@ def perform_restart(
                 last_note = now()
                 say(f"重启 DSH：还在等回合跑完（已等 {int((now() - t0) // 60)} 分钟）")
 
+    # 1.5) 等告别缓存跟上当前声音档：切完档立刻点重启时，宿主的 2 秒轮询还没把
+    #      restart-bye.wav 换成新档 —— 不等就会播上一档的声音（2026-12-04 实报）。
+    #      缓存没生成过 / 没配声音时 `bye_matches_voice` 直接放行，不拖慢普通重启。
+    if wait_bye_sec and not bye_matches_voice(see):
+        t0 = now()
+        while now() - t0 < wait_bye_sec and not bye_matches_voice(see):
+            time.sleep(0.25)
+        took = now() - t0
+        ok_bye = bye_matches_voice(see)
+        log(f"告别缓存：等 {took:.1f}s（{'已跟上' if ok_bye else '超时，仍用旧缓存'}）")
+        if took >= 1.0:
+            say(f"重启 DSH：等声音档缓存跟上（{took:.1f} 秒）")
+
     # 2) 关掉旧进程。**按 pid 杀，不用 /T**：窗口自己在这棵树里，/T 会把自己也带走
     #    （见 kill_pid 的注释）。先 Electron 主进程，Host 会跟着 IPC 断开优雅退出。
     intent.update({"phase": "killing", "killAt": now_ms()})
@@ -523,6 +612,13 @@ def perform_restart(
         write_json(see / RESTART_FILE, intent)
         say(f"重启 DSH 失败：旧进程 {app_pid} 没退干净（{msg}），请手动看一下")
         return {"ok": False, "phase": "failed", "reason": "old-not-exited", "plan": p}
+
+    # 2.5) 告别：旧句已经被这一刀切掉了，趁新进程还没起来播一句接住它。
+    #      播放在窗自己的进程里（winsound），与宿主死活无关；失败只记一行，不挡重启。
+    try:
+        do_speak()
+    except Exception as e:  # noqa: BLE001
+        log(f"告别播报失败：{e}")
 
     # 3) 拉起新的（剥毒环境；不带参数 —— 原来怎么起的桌面端就是没有参数）
     intent.update({"phase": "launched", "launchedAt": now_ms()})

@@ -194,6 +194,52 @@ export async function attachConfiguredVoice({ env = process.env, log = () => {} 
 }
 
 /**
+ * 用当前配置的适配器把一句话**渲染成音频文件**（只合成，不播放）。
+ *
+ * 为什么需要它：DSH 重启时，正在念的那句会跟着宿主进程一起被收掉（见
+ * `docs/决策记录.md`「重启前的告别」）。要让窗在宿主死后还能说一句，只能**先把声音
+ * 渲染成文件**，由窗自己放。渲染能力属于适配器（引擎在适配器里），核心只负责转调。
+ *
+ * 适配器的可选能力：导出 `render(text, { out, options })`，把音频写到 `out`
+ * （Windows 上是 PCM wav —— 窗用 `winsound` 播，只认 PCM）。**没有这个导出不算错**，
+ * 只是重启时没声音：外部适配器 / 旧适配器不实现就行。
+ *
+ * 注意：这里**不 attach** —— attach 会订阅总线和探测引擎，渲染只是一次性的转调。
+ * 不碰 `lastError`：那是「声音挂不上」的原因，不能被「这一档不支持预渲染」污染。
+ *
+ * @returns {Promise<{ok:boolean, path?:string, reason?:string}>}
+ */
+export async function renderConfiguredVoice(text, outPath, { env = process.env, log = () => {} } = {}) {
+  const spec = configuredVoiceAdapter(env);
+  if (!spec) return { ok: false, reason: 'not-configured' };
+  let mod = null;
+  try {
+    mod = await import(toImportSpecifier(spec));
+  } catch (e) {
+    const reason = `import failed: ${String(e?.message ?? e).slice(0, 200)}`;
+    log(`[voice] 渲染失败（${spec}）：${reason}`);
+    return { ok: false, reason };
+  }
+  if (typeof mod?.render !== 'function') {
+    log(`[voice] ${spec} 没有导出 render()，没法预渲染重启播报`);
+    return { ok: false, reason: 'no-render' };
+  }
+  const base = configuredVoiceOptions(env);
+  try {
+    const r = await mod.render(String(text ?? ''), {
+      out: outPath,
+      options: base ?? {},
+    });
+    if (r && r.ok === false) {
+      return { ok: false, reason: String(r.reason || 'render-failed').slice(0, 200) };
+    }
+    return { ok: true, path: outPath };
+  } catch (e) {
+    return { ok: false, reason: `render failed: ${String(e?.message ?? e).slice(0, 200)}` };
+  }
+}
+
+/**
  * 当前配置的**指纹**：适配器路径 + `tts.json` 的**内容摘要**。
  *
  * 为什么需要指纹：适配器在 `attach` 那一刻把 `tts.json` 读进闭包，之后改文件它**看不见**。

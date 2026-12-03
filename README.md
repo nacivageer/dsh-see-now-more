@@ -406,6 +406,28 @@ DeepSeek 那档要开放平台的 key（`platform.deepseek.com` 申请，和 DSH
 
 macOS 不在计划里（见「适用范围」）；`examples/voice-say-mac.mjs` 是上游带来的，不验证、不承诺。
 
+#### 重启时的告别（`restartBye`）
+
+DSH 重启时，正在念的那句会跟着宿主进程一起被切掉（声音层整个长在宿主里）。悬浮窗不在
+DSH 的进程树里 —— 杀完旧进程、新进程还没起来的那几秒，由它播一句：
+
+> 「Uh hum，我等 dsh 重启好了再说」
+
+- 宿主活着时，按**当前声音档**把这句话预渲染成 `~/.dsh/see-now/restart-bye.wav`；
+  窗在杀完旧进程后用 `winsound` 播（自己的进程，不依赖 DSH 活着），音色跟当前档一致。
+- 缓存指纹 = 适配器路径 + `tts.json` 内容 + `options` + 台词；改音色 / 换适配器 / 改台词后，
+  **下一次回复朗读前**会重渲染。渲染失败（断网、缺 key）就不播，重启照常。
+- 台词是 `see-now.json` 的 `restartBye`；`null` / 空串 = 关掉播报。
+- 适配器新增可选能力 `render(text, {out})`：内置三个都实现了（edge 合成后转 PCM wav、
+  SAPI 直接 `SetOutputToWaveFile`、DeepSeek 调一次接口转 PCM）。外部适配器不实现这一项时，
+  只是没有这句，**不影响正常朗读**。
+- `status` 多一行「重启播报：已就绪 / 没生成（原因）/ 关闭」。
+- **切声音档后缓存会自己换**：下一次 `see_now` 调用立刻换，最迟 2 秒（宿主每 2 秒比对一次指纹）。
+- **切完档马上点重启也不会播错档**：窗在杀宿主前会等缓存跟上当前档（最多 8 秒，通常 2–4 秒）；
+  等不到就照旧播现有缓存，重启不会被告别卡住。
+- 三个内置适配器都支持预渲染，但**念这句的嗓子不同**：edge 是小晓、SAPI 是系统 Huihui、
+  DeepSeek 是 stella / tide；`Uh hum` 这种英文拟声在不同引擎下的听感也会变。
+
 **改完不用重启**：每次调工具前比对配置指纹（适配器路径 + `tts.json` 摘要 + `options`），变了就自动
 卸载重挂，没变只读一次文件。所以改音色、换适配器**下一句就生效**。
 
@@ -691,6 +713,7 @@ OCR（Windows 自带识别器，不联网、不下载模型），认出的字随
 | `settingsCardOffset` | 无 | **窗口自己写**，不用手填：设置卡上次拖到哪儿，记的是**相对悬浮窗左上角的偏移** `[dx, dy]`（不是屏幕绝对坐标）—— 关掉再开还摆在那儿，悬浮窗挪到别的显示器时卡跟着保持同一个相对位置；删掉这一项就回到默认位置（跟着主窗、中间偏上）。读出时按当次卡片尺寸再夹一遍，换分辨率也不会跑到屏幕外 |
 | `speakScope` | `off` | 哪些回复会被念出来：`off` / `notify` / `reaction` / `full`（显示名「精炼」），语义同上一节「朗读范围」；设置页改的就是这一项 |
 | `speakCondenseAt` | 240 | 「精炼」门槛（字）：正文短于它不精炼，照念原文；`0` = 所有消息都过一遍。**热读**，改完下一句生效 |
+| `restartBye` | 「Uh hum，我等 dsh 重启好了再说」 | 重启 DSH 时窗播的那句：宿主活着时按当前声音档预渲染到 `see-now/restart-bye.wav`，窗在杀完旧进程后播（不依赖 DSH 活着）。`null` / `false` / 空串 = 关掉。改台词或音色后，下一次回复朗读前重渲染 |
 | `mirror` | 都开 | 浮窗镜像主窗用户消息：`{"users": false}` 一键关掉实时 + 回填，`{"backfill": false}` 只停启动 / 换绑时的回填。改完下一拍生效 |
 | `text` | 见下一节 | 读字幕：`{"enabled": true, "fps": 1}`。设置页的「读字幕模式」预设把它改成 `fps: 2`，「关读字幕」写成 `enabled: false`；`region` 是框好的字幕行（主屏像素 + 取框时的屏幕尺寸），不写就按底部条带 |
 
@@ -732,6 +755,7 @@ OCR（Windows 自带识别器，不联网、不下载模型），认出的字随
 | `~/.dsh/see-now.json` | 节奏、模式、绑定会话等偏好 | 读 + 写（切模式/改绑定时） |
 | `~/.dsh/watch-window.json` | 悬浮窗自己的几何、是否隐藏、`capturable`（能不能被截图 / 录屏拍到）、历史窗尺寸 | 读 + 写 |
 | `~/.dsh/see-now/` | 运行数据：`chat.jsonl`（窗里对话）、`delivered.jsonl` / `relay-delivered.json`（投递回执与去重）、`missed.jsonl`、`focus.json`、`turn-state.json`、`region.json`、`images/`（粘贴的图）、`audio/`（听声音的分句 wav）、`relay.log`、`plugin-error.log` | 读写 |
+| `~/.dsh/see-now/restart-bye.wav` | 重启时窗播的那句告别（宿主按当前声音档预渲染；见「声音」一节） | 宿主写、窗读 |
 | `~/.dsh/see-now/cleanup.json` | 自动清理的开关与天数档（`{"enabled": false, "days": 30}`；改档由回顾列表底部那一行写） | 读 + 写 |
 | `~/.dsh/see-now/lift/<日期>/` | 黑听抬头：`log.jsonl`（一条命中一行）+ 「瞥」到的那一帧 PNG（只留 3 天） | 读 + 写 |
 | `~/.dsh/sessions/` | 悬浮窗显示会话标题与历史列表 | 只读 |
