@@ -109,6 +109,44 @@ def paint(tmp, cfg_value, extra=None, main_xy=(300, 200)):
     return root, c, w, w._settings, fake_win.calls
 
 
+def assert_no_overflow(c, st, colw, gap, cw, label):
+    """卡片上**每一条**文字都不能越过所在列的右边界（标题栏按整张卡量）。
+
+    判列的规则：`bb[0]` 落在右栏左边界右边的算右栏 —— 两栏的 y 是重叠的，只按 y 判会串栏。
+    """
+    bad = []
+    for item in c.find_all():
+        if c.type(item) != 'text':
+            continue
+        bb = c.bbox(item)
+        if not bb:
+            continue
+        if bb[1] < st['head']:
+            limit = cw - CARD_PAD          # 标题栏（标题 / ✕）跨整张卡
+        else:
+            ci = 1 if bb[0] >= colw + gap // 2 else 0
+            limit = (colw if ci == 0 else 2 * colw + gap) - CARD_PAD
+        if bb[2] > limit:
+            bad.append((c.itemcget(item, 'text'), bb[2], limit))
+    assert not bad, '%s: %d 处文字越过列右边界: %s' % (label, len(bad), bad)
+
+
+def test_close_mode_rows(tmp):
+    """`onWindowClose` 四档**每一档都画一遍**：默认那一档不一定是最长的那一档（2026-12-04）。
+
+    这一条是从一个真漏掉的地方补回来的：`check_state` 只按默认值 `stop` 画，于是
+    `ears` / `rise` 两行的说明文字从来没被量过 —— 「留耳」那句在 456 宽的栏里
+    右缘到 947（列边界 914），实机上被截在「不开窗」中间，而守卫一直报 all passed。
+    """
+    for value in ('stop', 'ears', 'rise', 'ghost'):
+        root, c, w, st, _calls = paint(tmp, None, extra={'onWindowClose': value})
+        try:
+            assert_no_overflow(c, st, w.SETTINGS_COLW, w.SETTINGS_GAP, st['cw'],
+                               'onWindowClose=%s' % value)
+        finally:
+            root.destroy()
+
+
 def check_state(tmp, label, value):
     root, c, w, st, geo = paint(tmp, value)
     try:
@@ -129,21 +167,7 @@ def check_state(tmp, label, value):
         # 命中区要带 x：右栏的行不能从左栏的坐标点中（两栏 y 是重叠的）
         assert hit[0][0] >= colw + gap - 1, (
             '%s: keepOnTop 命中区落在左栏（x0=%r）' % (label, hit[0][0]))
-        bad = []
-        for item in c.find_all():
-            if c.type(item) != 'text':
-                continue
-            bb = c.bbox(item)
-            if not bb:
-                continue
-            if bb[1] < st['head']:
-                limit = cw - CARD_PAD          # 标题栏（标题 / ✕）跨整张卡
-            else:
-                ci = 1 if bb[0] >= colw + gap // 2 else 0
-                limit = (colw if ci == 0 else 2 * colw + gap) - CARD_PAD
-            if bb[2] > limit:
-                bad.append((c.itemcget(item, 'text'), bb[2], limit))
-        assert not bad, '%s: %d 处文字越过列右边界: %s' % (label, len(bad), bad)
+        assert_no_overflow(c, st, colw, gap, cw, label)
     finally:
         root.destroy()
 
@@ -566,6 +590,7 @@ def main():
             check_state(tmp, 'keepOnTop=默认', None)
             check_state(tmp, 'keepOnTop=true', True)
             check_state(tmp, 'keepOnTop=false', False)
+            test_close_mode_rows(tmp)
             test_drag_and_repaint(tmp)
             test_saved_offset(tmp)
             test_write_retry(tmp)
