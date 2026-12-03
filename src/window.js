@@ -473,8 +473,11 @@ const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** 计划任务名：固定名 + `/f` 覆盖，不会越建越多。 */
 export const WINDOW_TASK_NAME = 'DSH See Window';
 
-/** 起窗用的 .cmd 路径（固定名，覆盖写；任务指向它）。 */
+/** 起窗用的 .cmd 路径（固定名，覆盖写；`.vbs` 按 `%TEMP%` 找它）。 */
 const launcherCmdPath = () => join(tmpdir(), 'dsh-see-window-launch.cmd');
+
+/** 计划任务的**动作**：`wscript.exe` 跑它 —— GUI host，没有控制台。 */
+const launcherVbsPath = () => join(tmpdir(), 'dsh-see-window-launch.vbs');
 
 /**
  * 生成起窗用的 `.cmd`：set `DSH_*` 环境 + 起 pythonw + 日志。
@@ -501,10 +504,31 @@ export function buildLauncherCmd({ python, script, env, logFile }) {
   return cmd;
 }
 
-/** `schtasks` 的参数（纯函数，给单测）：建一次、跑一次。 */
-export function taskArgs(name, cmdPath) {
+/**
+ * 包 `.cmd` 的一层 `.vbs`：**计划任务的动作是它**，不是 `.cmd`。
+ *
+ * 为什么非要多这一层（2026-12-04 实测）：动作若是批处理，任务计划会用
+ * `cmd.exe /c "…launch.cmd"` 起它（父进程是 `svchost -s Schedule`），那个控制台**看得见**
+ * —— 每次开窗闪一下黑窗就是这么来的。`wscript.exe` 是 GUI host，由它 `Run(..., 0, False)`
+ * 再起 `cmd /c`，控制台就在 `SW_HIDE` 下建出来，不闪。
+ *
+ * 内容固定（路径走 `%TEMP%` 展开），不用拼任何用户路径，也就没有转义问题。
+ */
+export function buildLauncherVbs() {
+  return [
+    'Option Explicit',
+    'Dim sh, cmd',
+    'Set sh = CreateObject("WScript.Shell")',
+    'cmd = sh.ExpandEnvironmentStrings("%TEMP%\\dsh-see-window-launch.cmd")',
+    'sh.Run "cmd /c " & Chr(34) & cmd & Chr(34), 0, False',
+    '',
+  ].join('\r\n');
+}
+
+/** `schtasks` 的参数（纯函数，给单测）：建一次、跑一次。动作是 `wscript.exe <vbs>`。 */
+export function taskArgs(name, vbsPath) {
   return {
-    create: ['/create', '/tn', name, '/tr', `"${cmdPath}"`, '/sc', 'once', '/st', '00:00', '/rl', 'HIGHEST', '/f'],
+    create: ['/create', '/tn', name, '/tr', `wscript.exe "${vbsPath}"`, '/sc', 'once', '/st', '00:00', '/rl', 'HIGHEST', '/f'],
     run: ['/run', '/tn', name],
   };
 }
@@ -521,15 +545,21 @@ export function taskArgs(name, cmdPath) {
  *
  * 计划任务（`/rl HIGHEST`，当前用户）跑在服务进程里：不在 Electron 的 Job 里、在用户会话
  * 里（看得见窗）、拿得到 High。探活拿不到子进程句柄，改成等 `window.py` 自己写的 pid 文件。
+ *
+ * 动作是 `.vbs` 而不是 `.cmd`（2026-12-04 实测：任务起的 `cmd.exe` 带一个看得见的控制台，
+ * 每次开窗闪一下黑窗）—— 由 `wscript.exe` 把 `.cmd` 藏起来跑，见 `buildLauncherVbs`。
  */
 async function spawnViaTask({ python, script, env, settleMs = 700, log = () => {} }) {
   const cmdPath = launcherCmdPath();
   const cmd = buildLauncherCmd({ python, script, env, logFile: logPath() });
   if (!cmd) return false;
   try { writeFileSync(cmdPath, cmd, 'ascii'); } catch { return false; }
+  // 任务动作是这层 vbs（`.cmd` 只负责 set 环境 + 起 pythonw）；两个文件都写好才建任务
+  const vbsPath = launcherVbsPath();
+  try { writeFileSync(vbsPath, buildLauncherVbs(), 'ascii'); } catch { return false; }
   // 旧 pid 先清掉：新窗启动时会自己写一份，轮询别读到死进程
   try { unlinkSync(pidPath()); } catch { /* 本来就没有 */ }
-  const { create, run } = taskArgs(WINDOW_TASK_NAME, cmdPath);
+  const { create, run } = taskArgs(WINDOW_TASK_NAME, vbsPath);
   const c = spawnSync('schtasks.exe', create, { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
   if (c?.status !== 0) {
     log(`[window] 建计划任务失败：${String(c?.stderr || c?.stdout || '').trim()}`);

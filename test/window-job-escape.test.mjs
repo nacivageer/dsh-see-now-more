@@ -11,7 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildLauncherCmd, taskArgs, WINDOW_TASK_NAME } from '../src/window.js';
+import { buildLauncherCmd, buildLauncherVbs, taskArgs, WINDOW_TASK_NAME } from '../src/window.js';
 
 const base = {
   python: 'C:\\Python\\pythonw.exe',
@@ -43,10 +43,20 @@ test('launcher cmd：非 ASCII / 引号 / % 一律返回 null（退回直连 spa
   assert.equal(buildLauncherCmd({ ...base, env: { DSH_HOME: 'C:\\100%' } }), null);
 });
 
-test('计划任务参数：HIGHEST + 覆盖 + 跑一次', () => {
-  const { create, run } = taskArgs(WINDOW_TASK_NAME, 'C:\\Temp\\dsh-see-window-launch.cmd');
+test('launcher vbs：任务动作是它，`.cmd` 在 SW_HIDE 下起（不闪黑窗）', () => {
+  const vbs = buildLauncherVbs();
+  assert.ok(vbs.includes('CreateObject("WScript.Shell")'), vbs);
+  assert.ok(vbs.includes('%TEMP%'), '路径要按 %TEMP% 展开，别把用户目录拼进脚本');
+  assert.ok(vbs.includes('sh.Run "cmd /c " & Chr(34) & cmd & Chr(34), 0, False'), vbs);
+  assert.match(vbs, /, 0, False/, '窗口样式必须传 0（隐藏），否则控制台照样看得见');
+  assert.ok(!/[^\x00-\x7F]/.test(vbs), 'vbs 也只能是 ASCII');
+});
+
+test('计划任务参数：HIGHEST + 覆盖 + 跑一次，动作是 wscript.exe <vbs>', () => {
+  const { create, run } = taskArgs(WINDOW_TASK_NAME, 'C:\\Temp\\dsh-see-window-launch.vbs');
   assert.deepEqual(run, ['/run', '/tn', WINDOW_TASK_NAME]);
   assert.ok(create.includes('/rl') && create.includes('HIGHEST'), '必须是最高权限，否则杀不动 High 的 DSH');
   assert.ok(create.includes('/f'), '要覆盖同名任务，不然会越建越多');
-  assert.ok(create.includes('"C:\\Temp\\dsh-see-window-launch.cmd"'), '任务要指向生成的 .cmd');
+  assert.ok(create.includes('wscript.exe "C:\\Temp\\dsh-see-window-launch.vbs"'),
+    '动作要指向 .vbs（wscript 是 GUI host）；指 .cmd 时任务计划会带出一个看得见的控制台');
 });
