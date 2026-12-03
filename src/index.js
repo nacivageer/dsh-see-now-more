@@ -960,7 +960,17 @@ async function registerAll(ctx) {
       }
     }
     if (!payload.trim()) return;
-    try { emitSpeech({ text: payload, state: 'due', origin: 'chat' }); } catch { /* 发声失败不影响写窗 */ }
+    /**
+     * **念之前先按 `voice.json` 重挂**（2026-12-04 实报：卡上把声音切成 DeepSeek，
+     * 回复朗读还是 edge 在念）。重挂平时只发生在工具入口（启动 / 检查按钮 / execute），
+     * 而回复朗读不经过工具入口 —— 不补这一刀就会用上一个适配器念。
+     * 挂载失败只影响这一次出声，不影响写窗。
+     */
+    void (async () => {
+      try { await syncProviderCredential(); } catch { /* 读不到 key 就用现有环境 */ }
+      try { await ensureConfiguredVoice({ log }); } catch { /* 没声音不影响写窗 */ }
+      try { emitSpeech({ text: payload, state: 'due', origin: 'chat' }); } catch { /* 发声失败不影响写窗 */ }
+    })();
   };
 
   /** 声音用的 key 从哪来：'environment' | 'stored' | null（没拿到）。只用于报告。 */

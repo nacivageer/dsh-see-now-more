@@ -43,6 +43,17 @@ test('index.js：切档处真的接上了（源码守卫，别只写模块不接
   assert.ok(src.includes("announceMode('audio')"), 'listen 切到仅听没有播报');
 });
 
+test('index.js：回复朗读前也会重挂声音（源码守卫）', () => {
+  // 2026-12-04 实报：卡上换成 DeepSeek，回复还是 edge 在念 —— 回复朗读不经过工具入口，
+  // 而重挂只挂在工具入口，所以这里要"念之前自己 ensure"。
+  const src = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const start = src.indexOf('const speakAssistantReply');
+  assert.ok(start > 0, 'index.js 里找不到 speakAssistantReply');
+  const body = src.slice(start, src.indexOf('const voiceKeySource', start));
+  assert.match(body, /await ensureConfiguredVoice/, '回复朗读前没有重挂声音');
+  assert.match(body, /emitSpeech\(/, 'speakAssistantReply 没有发声');
+});
+
 test('index.js：播报前会按 voice.json 重挂声音（源码守卫）', () => {
   // 2026-12-04 实报：把声音从 edge 换成 SAPI 后切档，播报还是旧嗓子 —— 因为重挂只发生在
   // "下一次工具调用"，而切档是从 modeWatcher 进来的。这条钉住"念之前自己先 ensure"。

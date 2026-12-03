@@ -2,6 +2,16 @@
 
 本文件从 `0.0.4` 起记录；更早的版本见 GitHub Releases。
 
+## [0.1.1-more.55] - 2026-12-04
+
+### Fixed — 卡上换成 DeepSeek，回复朗读还是 edge 在念
+
+- 声音重挂只发生在工具入口（启动 / 检查按钮 / `execute`）；回复朗读不经过工具入口，所以
+  切完声音、在下一轮工具调用之前，普通回复仍用旧适配器念（2026-12-04 实报：02:14 切成
+  DeepSeek，02:15 那条回复还是 edge 在念）。
+- `speakAssistantReply` 念之前先 `syncProviderCredential()` + `ensureConfiguredVoice()`，
+  和切档播报、「检查当前选项是否生效」同一条做法。
+
 ## [0.1.1-more.54] - 2026-12-04
 
 ### Changed — 付费音色也能用「精炼」
