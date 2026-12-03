@@ -890,8 +890,8 @@ async function registerAll(ctx) {
    * - `notify`   只提示有新消息
    * - `reaction` 陪看循环在跑时，念模型这次的反应（截 200 字）——打游戏/看视频时的出声渠道
    * - `full`     精炼：只念开头 / 判断 / 提问，末尾补「详情请看我发的原文」；
-   *              想听全文时说一句，`repeat` 会重读那一轮。**只对免费声音生效**
-   *              （DeepSeek 官方音色按字符计费）。
+   *              想听全文时说一句，`repeat` 会重读那一轮。付费音色（DeepSeek 官方）也能用
+   *              —— 计费按**实际送出去的字数**算，精炼稿通常比全文短（2026-12-04 放开）。
    *
    * 这里用 try/catch 包住 `loop` 的访问：钩子注册早于 `let loop` 的声明，极端情况下
    * 提前触发会命中 TDZ，catch 住就当"循环没在跑"。
@@ -899,7 +899,6 @@ async function registerAll(ctx) {
   const loopActiveNow = () => {
     try { return Boolean(loop) && loop.stopped?.() !== true; } catch { return false; }
   };
-  const voiceLooksPaid = () => String(configuredVoiceAdapter() ?? '').toLowerCase().includes('deepseek-tts');
   /** 朗读范围**热读**：它是行为开关、不是管线参数，改完不该逼人重启。 */
   const speakScopeNow = () => {
     try { return readTuning().speakScope ?? 'off'; } catch { return tuning.speakScope ?? 'off'; }
@@ -947,22 +946,17 @@ async function registerAll(ctx) {
       // 「长」加 `【】` 是语音重读标记（2026-11-20 定），气泡里显示为方括号。
       payload = body.length > 200 ? '我发了很【长】的一条消息，你暂停看看吧。' : body;
     } else if (scope === 'full') {
-      // 付费音色（DeepSeek 官方）下「精炼」是防呆位：**自动降级成即时反应**，
-      // 而不是干脆不念 —— 用户要的是"陪看时有声"，不是"配置一冲突就哑"（2026-11-20）
+      // 按内容挑，不按长度截断：挑不出来（或省不下几个字）就照念原文。
+      // 付费音色（DeepSeek 官方）以前是防呆位、只念前 200 字；2026-12-04 起也走精炼 ——
+      // 它按**实际送出去的字数**计费，精炼稿通常比全文短，反而更省。
       const body = String(text ?? '');
-      if (voiceLooksPaid()) {
-        payload = body.slice(0, 200);
-        log('朗读范围=精炼 不适用于付费声音，已按「陪看即时反应」念');
+      const condensed = condenseForSpeech(body, { minChars: speakCondenseAtNow() });
+      if (condensed) {
+        rememberCondensed(sid, body);
+        payload = condensed;
+        log(`精炼朗读：${body.length} 字 → ${condensed.length} 字`);
       } else {
-        // 按内容挑，不按长度截断：挑不出来（或省不下几个字）就照念原文。
-        const condensed = condenseForSpeech(body, { minChars: speakCondenseAtNow() });
-        if (condensed) {
-          rememberCondensed(sid, body);
-          payload = condensed;
-          log(`精炼朗读：${body.length} 字 → ${condensed.length} 字`);
-        } else {
-          payload = body;
-        }
+        payload = body;
       }
     }
     if (!payload.trim()) return;
@@ -1487,19 +1481,14 @@ async function registerAll(ctx) {
     reaction: '陪看即时反应',
     full: '精炼（可指定朗读某轮发言全文）',
   };
-  /** 朗读范围那一行：`full` 撞上付费音色时明确说"不生效"，别让人以为转了没反应。 */
+  /** 朗读范围那一行：`reaction` 在循环没跑时不出声，说清楚，别被当成"坏了"。 */
   const speakScopeLine = (t) => {
     const scope = t.speakScope ?? 'off';
-    const downgraded = scope === 'full' && voiceLooksPaid();
     // `reaction` 只在陪看循环在跑时出声；循环没起就完全静默——不说清会被当成"功能坏了"
     // （2026-11-20 实测：设了 reaction、循环早收工，于是怎么都不出声）。
     const silentReaction = scope === 'reaction' && !loopActiveNow();
     return `朗读范围：${SPEAK_NAME[scope] ?? scope}`
-      + (downgraded
-        ? ' ⚠（付费音色下自动按「陪看即时反应」念，不会念精炼稿）'
-        : silentReaction
-          ? ' ⚠（陪看循环没在跑，这一档现在不会出声）'
-          : ' ✓');
+      + (silentReaction ? ' ⚠（陪看循环没在跑，这一档现在不会出声）' : ' ✓');
   };
   let lastCheckAt = (() => { try { return readTuning().checkAt || 0; } catch { return 0; } })();
   const checkWatcher = setInterval(async () => {

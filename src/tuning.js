@@ -577,8 +577,9 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
     quality: ['low', 'standard', 'high', 'ultra'].includes(raw.quality) ? raw.quality : null,
     /**
      * 朗读范围：`off` 关（默认，等于"只有 say 会念"）/ `notify` 只提示有新消息 /
-     * `reaction` 陪看循环在跑时念模型这次的反应（截 200 字）/ `full` 念全文。
-     * `full` 只在免费声音（edge-tts / SAPI）下生效 —— DeepSeek 官方音色按字符计费。
+     * `reaction` 陪看循环在跑时念模型这次的反应（截 200 字）/ `full` 精炼（按内容挑着念）。
+     * 付费音色（DeepSeek 官方）也能用 `full`：按实际送出去的字数计费，精炼稿通常更短
+     * （2026-12-04 放开，以前 full = 全文，付费声音下自动降成 reaction）。
      */
     speakScope: ['off', 'notify', 'reaction', 'full'].includes(raw.speakScope) ? raw.speakScope : 'off',
     /** 「精炼」门槛（字）：低于它照念原文；0 = 全部消息都过一遍（见 TUNING_DEFAULTS） */
