@@ -14,10 +14,10 @@ const ROOT = join(import.meta.dirname, '..');
 
 test('四档各一句，逐字对得上', () => {
   assert.deepEqual({ ...MODE_ANNOUNCE }, {
-    both: '【现在是视听都开着】',
-    vision: '【现在只开了视觉】',
-    audio: '【现在只开了听觉，会黑听抬头】',
-    none: '【现在全部感官关闭了】',
+    both: '现在是【视听】都开着',
+    vision: '现在只开了【视觉】',
+    audio: '现在只开了【听觉，会黑听抬头】',
+    none: '现在全部感官【关闭】了',
   });
 });
 
