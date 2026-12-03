@@ -2,6 +2,18 @@
 
 本文件从 `0.0.4` 起记录；更早的版本见 GitHub Releases。
 
+## [0.1.1-more.56] - 2026-12-04
+
+### Fixed — 开窗落在 DSH 的 Job 里，重启时窗跟着被收掉
+
+- 从 DSH 里直接 spawn 的窗继承 Electron 的 Job：DSH 重启一杀 app，Job 一关就把窗一起收掉，
+  重启停在 `restart.log` 的「结论：可以重启」（没有「关旧进程」/「spawn」两行），只能人手动重启
+  （2026-12-04 实报一次）。
+- Windows 上开窗改走 `explorer.exe` → wscript → 一次性 `.cmd`（set `DSH_*` 环境 + 起 pythonw）：
+  explorer 不在 Job 里，新窗 `NO_JOB`，跨得过重启。拿不到子进程句柄，探活改成等窗自己写的
+  pid 文件（最多 6 秒）；`.cmd` / `.vbs` 只能 ASCII，路径或环境值里出现非 ASCII、引号、`%`
+  就退回直连 spawn。`DSH_SEE_WINDOW_DIRECT=1` 可强制直连（测试 / 排障）。
+
 ## [0.1.1-more.55] - 2026-12-04
 
 ### Fixed — 卡上换成 DeepSeek，回复朗读还是 edge 在念
