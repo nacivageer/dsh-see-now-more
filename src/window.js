@@ -470,20 +470,21 @@ function useJobEscape() {
 
 const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** 计划任务名：固定名 + `/f` 覆盖，不会越建越多。 */
+export const WINDOW_TASK_NAME = 'DSH See Window';
+
+/** 起窗用的 .cmd 路径（固定名，覆盖写；任务指向它）。 */
+const launcherCmdPath = () => join(tmpdir(), 'dsh-see-window-launch.cmd');
+
 /**
- * 生成「绕开 Job」用的两个一次性脚本（纯函数，给单测）。
+ * 生成起窗用的 `.cmd`：set `DSH_*` 环境 + 起 pythonw + 日志。
  *
- * 为什么要有这条路（2026-12-04 实报）：从 DSH 里 spawn 的窗继承 Electron 的 Job；
- * DSH 重启一杀 app，Job 一关就把窗一起收掉 —— `restart.log` 停在「结论：可以重启」，
- * 重启只做一半。`explorer.exe` 不在这个 Job 里，让它拉 wscript、wscript 再跑一个
- * `.cmd`（set 环境 + 起 pythonw），新窗就是 `NO_JOB`。
+ * **只能是 ASCII**（A21：cmd 按 OEM 代码页读文件，非 ASCII 会解析崩）；路径或环境值里
+ * 出现过不了 ASCII / 引号 / `%` 的字符就返回 `null`，调用方退回直连 spawn。
  *
- * `.cmd` / `.vbs` **只能是 ASCII**（A21：cmd / WSH 按 OEM 代码页读文件，非 ASCII 会解析崩）；
- * 路径或环境值里出现过不了 ASCII / 引号 / `%` 的字符就返回 `null`，调用方退回直连 spawn。
- *
- * @returns {{cmd:string,vbs:string}|null}
+ * @returns {string|null}
  */
-export function buildEscapeLauncher({ python, script, env, logFile, cmdPath, vbsPath }) {
+export function buildLauncherCmd({ python, script, env, logFile }) {
   const keys = Object.keys(env ?? {})
     .filter((k) => k === 'DSH_VIDEO_CACHE_DIR' || k.startsWith('DSH_'))
     .sort();
@@ -496,45 +497,56 @@ export function buildEscapeLauncher({ python, script, env, logFile, cmdPath, vbs
   }
   lines.push(`"${python}" "${script}" >> "${logFile}" 2>&1`);
   const cmd = `${lines.join('\r\n')}\r\n`;
-  const vbs = `CreateObject("WScript.Shell").Run "cmd /c ""${cmdPath}""", 0, False\r\n`;
-  if (/[^\x00-\x7F]/.test(cmd) || /[^\x00-\x7F]/.test(vbs)) return null;
-  return { cmd, vbs };
+  if (/[^\x00-\x7F]/.test(cmd)) return null;
+  return cmd;
+}
+
+/** `schtasks` 的参数（纯函数，给单测）：建一次、跑一次。 */
+export function taskArgs(name, cmdPath) {
+  return {
+    create: ['/create', '/tn', name, '/tr', `"${cmdPath}"`, '/sc', 'once', '/st', '00:00', '/rl', 'HIGHEST', '/f'],
+    run: ['/run', '/tn', name],
+  };
 }
 
 /**
- * 用 explorer → wscript → cmd 把窗起在 Job 外，等它自己写出 pid 文件。
+ * 用**计划任务**把窗起在 DSH 的 Job 外面，并且保持当前用户的高权限。
  *
- * 拿不到子进程句柄（explorer 转了一手），所以探活从「看它 700ms 内有没有退出」
- * 换成「等 `window.py` 启动时写的那份 pid 文件」；超时就当这个解释器失败。
+ * 为什么要这么绕（2026-12-04 两次实报）：
+ * - 从 DSH 里直接 spawn：窗继承 Electron 的 Job，重启一杀 app，Job 一关把窗一起收掉
+ *   （`restart.log` 停在「结论：可以重启」）；
+ * - 改用 `explorer.exe` 拉：出了 Job，但 explorer 那条链给的是 **Medium**，而 DSH 是
+ *   **High** —— `taskkill` 被拒（`拒绝访问`）；
+ * - `CREATE_BREAKAWAY_FROM_JOB` 实测被拒（code=5），断不开 Job。
+ *
+ * 计划任务（`/rl HIGHEST`，当前用户）跑在服务进程里：不在 Electron 的 Job 里、在用户会话
+ * 里（看得见窗）、拿得到 High。探活拿不到子进程句柄，改成等 `window.py` 自己写的 pid 文件。
  */
-async function spawnEscaped({ python, script, env, settleMs = 700, log = () => {} }) {
-  const base = join(tmpdir(), `dsh-see-window-${process.pid}-${Date.now()}`);
-  const cmdPath = `${base}.cmd`;
-  const vbsPath = `${base}.vbs`;
-  const files = buildEscapeLauncher({
-    python, script, env, logFile: logPath(), cmdPath, vbsPath,
-  });
-  if (!files) return false;
-  try {
-    writeFileSync(cmdPath, files.cmd, 'ascii');
-    writeFileSync(vbsPath, files.vbs, 'ascii');
-  } catch { return false; }
+async function spawnViaTask({ python, script, env, settleMs = 700, log = () => {} }) {
+  const cmdPath = launcherCmdPath();
+  const cmd = buildLauncherCmd({ python, script, env, logFile: logPath() });
+  if (!cmd) return false;
+  try { writeFileSync(cmdPath, cmd, 'ascii'); } catch { return false; }
   // 旧 pid 先清掉：新窗启动时会自己写一份，轮询别读到死进程
   try { unlinkSync(pidPath()); } catch { /* 本来就没有 */ }
-  try {
-    spawn('explorer.exe', [vbsPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref?.();
-  } catch { return false; }
+  const { create, run } = taskArgs(WINDOW_TASK_NAME, cmdPath);
+  const c = spawnSync('schtasks.exe', create, { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
+  if (c?.status !== 0) {
+    log(`[window] 建计划任务失败：${String(c?.stderr || c?.stdout || '').trim()}`);
+    return false;
+  }
+  const r = spawnSync('schtasks.exe', run, { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
+  if (r?.status !== 0) {
+    log(`[window] 跑计划任务失败：${String(r?.stderr || r?.stdout || '').trim()}`);
+    return false;
+  }
   const waitMs = Math.max(6000, settleMs);
   const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
-    if (windowPidAlive()) {
-      try { unlinkSync(cmdPath); } catch { /* 还被占着就留给 tmp */ }
-      try { unlinkSync(vbsPath); } catch { /* 同上 */ }
-      return true;
-    }
+    if (windowPidAlive()) return true;
     await sleepMs(120);
   }
-  log(`[window] explorer 起 ${python} 后 ${waitMs}ms 内没等到 pid 文件`);
+  log(`[window] 计划任务起了 ${python} 但 ${waitMs}ms 内没等到 pid 文件`);
   return false;
 }
 
@@ -595,13 +607,13 @@ async function openWindowOnce({ force = false, log = () => {}, settleMs = 700, s
       DSH_VIDEO_CACHE_DIR: chatDir(),
     };
 
-    // **起在 Job 外面**（2026-12-04）：直接 spawn 的窗会继承 Electron 的 Job，
-    // DSH 重启一关 Job 就把它收掉，重启只做一半。explorer + wscript 那条路出去的
-    // 进程不在这棵树里（`windowPidAlive` 探活，见 `spawnEscaped`）。
+    // **起在 Job 外面且保持 High**（2026-12-04）：直接 spawn 的窗会继承 Electron 的 Job，
+    // DSH 重启一关 Job 就把它收掉；explorer 那条链给的是 Medium（DSH 是 High，杀不动）。
+    // 走计划任务（/rl HIGHEST）两头都满足 —— 见 `spawnViaTask`。
     if (useJobEscape()) {
-      const escaped = await spawnEscaped({ python, script, env, settleMs, log });
-      if (!escaped) {
-        tried.push(`${python}（explorer 起窗没等到 pid 文件）`);
+      const spawned = await spawnViaTask({ python, script, env, settleMs, log });
+      if (!spawned) {
+        tried.push(`${python}（计划任务起窗没等到 pid 文件）`);
         continue;
       }
       return { ok: true, script, from, python };
