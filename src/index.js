@@ -17,6 +17,7 @@ import { createTitleSync } from './titles.js';
 import { createSessionMirror, pushAssistantText } from './mirror.js';
 import { ensureConfiguredVoice, detachAdapters, attachedAdapters, configuredVoiceAdapter, lastVoiceError, lastVoiceErrorSpec } from './voice.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
+import { condenseForSpeech } from './condense.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
@@ -883,11 +884,13 @@ async function registerAll(ctx) {
    * 插件就能自动"看见"设置里那把 key（2026-11-19）。
    */
   /**
-   * 朗读范围（2026-11-20 用户定的四档）：
+   * 朗读范围（2026-11-20 用户定的四档；2026-12-03 `full` 改名「精炼」）：
    * - `off`      关：只有 `say` 会被念（现状）
    * - `notify`   只提示有新消息
    * - `reaction` 陪看循环在跑时，念模型这次的反应（截 200 字）——打游戏/看视频时的出声渠道
-   * - `full`     念全文；**只对免费声音生效**（DeepSeek 官方音色按字符计费）
+   * - `full`     精炼：只念开头 / 判断 / 提问，末尾补「详情请看我发的原文」；
+   *              想听全文时说一句，`repeat` 会重读那一轮。**只对免费声音生效**
+   *              （DeepSeek 官方音色按字符计费）。
    *
    * 这里用 try/catch 包住 `loop` 的访问：钩子注册早于 `let loop` 的声明，极端情况下
    * 提前触发会命中 TDZ，catch 住就当"循环没在跑"。
@@ -900,7 +903,37 @@ async function registerAll(ctx) {
   const speakScopeNow = () => {
     try { return readTuning().speakScope ?? 'off'; } catch { return tuning.speakScope ?? 'off'; }
   };
-  const speakAssistantReply = (text) => {
+  /** 「精炼」门槛（字）热读：低于它照念原文，不改配置就生效。 */
+  const speakCondenseAtNow = () => {
+    try {
+      const n = Number(readTuning().speakCondenseAt);
+      return Number.isFinite(n) && n >= 0 ? n : 240;
+    } catch { return Number(tuning.speakCondenseAt) || 0; }
+  };
+
+  /**
+   * 被精炼掉的长文：`repeat` 点播的对象。
+   *
+   * 只存**真的被精炼过**的（短回复、已经念了全文的不进来）——用户 2026-12-03 指出
+   * 「把前面的话全部读出来」通常指被省略的那条长文，不是"最近一条回复"，所以队列
+   * 不能混进没精炼的消息。每条存全文，最多 8 条。
+   */
+  const condensedReplies = [];
+  const MAX_CONDENSED = 8;
+  const rememberCondensed = (sid, text) => {
+    const t = String(text ?? '').trim();
+    if (!t) return;
+    condensedReplies.push({ sid: sid ?? null, text: t, at: Date.now() });
+    while (condensedReplies.length > MAX_CONDENSED) condensedReplies.shift();
+  };
+  /**
+   * `repeat` 不立刻念，排在 `turn/end`：先让模型自己的确认出声，再念全文。
+   * 立刻念会出现「全文都念完了才听到『好』」（2026-12-03）。
+   */
+  let pendingReplay = null;
+  const REPLAY_TTL_MS = 10 * 60 * 1000;
+
+  const speakAssistantReply = (text, sid = null) => {
     const scope = speakScopeNow();
     if (scope === 'off') return;
     let payload = '';
@@ -913,13 +946,22 @@ async function registerAll(ctx) {
       // 「长」加 `【】` 是语音重读标记（2026-11-20 定），气泡里显示为方括号。
       payload = body.length > 200 ? '我发了很【长】的一条消息，你暂停看看吧。' : body;
     } else if (scope === 'full') {
-      // 付费音色（DeepSeek 官方）下「全文」是防呆位：**自动降级成即时反应**，
+      // 付费音色（DeepSeek 官方）下「精炼」是防呆位：**自动降级成即时反应**，
       // 而不是干脆不念 —— 用户要的是"陪看时有声"，不是"配置一冲突就哑"（2026-11-20）
+      const body = String(text ?? '');
       if (voiceLooksPaid()) {
-        payload = String(text ?? '').slice(0, 200);
-        log('朗读范围=全文 不适用于付费声音，已按「陪看即时反应」念');
+        payload = body.slice(0, 200);
+        log('朗读范围=精炼 不适用于付费声音，已按「陪看即时反应」念');
       } else {
-        payload = String(text ?? '');
+        // 按内容挑，不按长度截断：挑不出来（或省不下几个字）就照念原文。
+        const condensed = condenseForSpeech(body, { minChars: speakCondenseAtNow() });
+        if (condensed) {
+          rememberCondensed(sid, body);
+          payload = condensed;
+          log(`精炼朗读：${body.length} 字 → ${condensed.length} 字`);
+        } else {
+          payload = body;
+        }
       }
     }
     if (!payload.trim()) return;
@@ -1030,11 +1072,13 @@ async function registerAll(ctx) {
    */
   const mirrorAssistantText = (event) => {
     try {
+      const sid = boundSessionNow() ?? lastSessionId;
       pushAssistantText(mirror, event, {
-        sid: boundSessionNow() ?? lastSessionId,
+        sid,
         said: lastSaidText(),
         alive: windowAlive(),
-        speak: speakAssistantReply,
+        // 精炼队列按会话记：`repeat` 只重读本会话被精炼过的正文
+        speak: (text) => speakAssistantReply(text, sid),
       });
     } catch { /* 记录失败绝不能影响会话本身 */ }
   };
@@ -1051,6 +1095,18 @@ async function registerAll(ctx) {
         const id = session?.header?.id ?? session?.id;
         // 回合状态对**所有会话**都记（回顾窗要看历史会话的状态），所以放在绑定过滤之前
         try { recordTurn(id, event); } catch { /* 记不住不影响会话 */ }
+        /**
+         * `repeat` 排在回合结束再念：模型自己的确认（如果有）已经先出声，这时再接全文，
+         * 顺序才是「好，我完整念一遍」→ 全文。立刻念会出现「全文念完了才听到『好』」。
+         */
+        if (pendingReplay && Date.now() - pendingReplay.at > REPLAY_TTL_MS) pendingReplay = null;
+        if (event?.type === 'turn/end' && pendingReplay
+          && (!pendingReplay.sid || !id || pendingReplay.sid === id)) {
+          const replay = pendingReplay;
+          pendingReplay = null;
+          try { emitSpeech({ text: replay.text, state: 'due', origin: 'chat' }); } catch { /* 发声失败不影响会话 */ }
+          log(`repeat：重读一条被精炼的正文（${replay.text.length} 字）`);
+        }
         // 标题同理：历史列表里每一组的标题都来自这里，不能只记绑定会话
         try { titleSync.onEvent(id, event); } catch { /* 记不住不影响会话 */ }
         /**
@@ -1391,7 +1447,13 @@ async function registerAll(ctx) {
    * 但界面上看不出差别 —— 与其让用户猜，不如给个"现在到底用的是哪一档"的实测答案。
    */
   const PACE_NAME = { calm: '省', normal: '常规', dense: '密', 'game-economic': '游戏' };
-  const SPEAK_NAME = { off: '关', notify: '仅提示新消息', reaction: '陪看即时反应', full: '全文' };
+  // 2026-12-03 改名：`full` 已经不再"整条念"，叫「全文」会误导；显示名带上点播能力。
+  const SPEAK_NAME = {
+    off: '关',
+    notify: '仅提示新消息',
+    reaction: '陪看即时反应',
+    full: '精炼（可指定朗读某轮发言全文）',
+  };
   /** 朗读范围那一行：`full` 撞上付费音色时明确说"不生效"，别让人以为转了没反应。 */
   const speakScopeLine = (t) => {
     const scope = t.speakScope ?? 'off';
@@ -1401,7 +1463,7 @@ async function registerAll(ctx) {
     const silentReaction = scope === 'reaction' && !loopActiveNow();
     return `朗读范围：${SPEAK_NAME[scope] ?? scope}`
       + (downgraded
-        ? ' ⚠（付费音色下自动按「陪看即时反应」念，不会念全文）'
+        ? ' ⚠（付费音色下自动按「陪看即时反应」念，不会念精炼稿）'
         : silentReaction
           ? ' ⚠（陪看循环没在跑，这一档现在不会出声）'
           : ' ✓');
@@ -2014,6 +2076,38 @@ async function registerAll(ctx) {
         }[wantPace];
         pendingModeNote = [t, pendingModeNote].filter(Boolean).join('\n\n');
         log(t.replace(/\*\*/g, ''));
+      }
+
+      /**
+       * `repeat` — 重读最近一条**被精炼掉**的长文。
+       *
+       * 用户 2026-12-03 的定义：「把前面的话全部读出来」通常指被省略的那条长文，
+       * 不是"最近一条回复"。所以队列里只有真的被精炼过的消息，短回复不进来。
+       * 不进采集、不看屏幕总开关：这是一次朗读请求；实际出声排在回合结束（见 `pendingReplay`）。
+       */
+      if (action === 'repeat') {
+        const back = Math.max(1, Math.min(MAX_CONDENSED, Math.floor(Number(args.rounds) || 1)));
+        const caller = run?.agent?.id ?? null;
+        const bound = boundSessionNow();
+        if (bound && caller && caller !== bound) {
+          return { text: `这个窗绑的是 ${bound}，不是当前会话；不重读别的会话的正文。` };
+        }
+        const pool = condensedReplies.filter((e) => !caller || !e.sid || e.sid === caller);
+        const hit = pool[pool.length - back];
+        if (!hit) {
+          return {
+            text: pool.length
+              ? `只记着 ${pool.length} 条被精炼的长文，没有第 ${back} 条。`
+              : '还没有被精炼掉的长文可重读（短回复本来就会整条念，不在此列）。',
+          };
+        }
+        pendingReplay = { sid: caller, text: hit.text, at: Date.now() };
+        log(`repeat：排队重读第 ${back} 条精炼正文（${hit.text.length} 字）`);
+        return {
+          text: `会在这一轮结束后重读第 ${back} 条被精炼的原文（${hit.text.length} 字）。`
+            + '这一轮不用再把全文复述一遍。',
+          meta: { action, rounds: back, chars: hit.text.length },
+        };
       }
 
       if (action === 'watch') {

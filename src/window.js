@@ -130,6 +130,34 @@ export function setWindowHidden(hidden, { log = () => {}, env = process.env } = 
 }
 
 /**
+ * 让已经开着的窗**自己顶到普通窗口前面**（左上角入口点一下时用）。
+ *
+ * 为什么走文件：窗口是独立进程，宿主没法直接调它的 Tk；`watch-window.json` 本来
+ * 就是两边共享的「visible」通道（`hidden` 那条也是这么走的）。写一个 `raiseAt`
+ * 时间戳，窗口 `_sync_visible()` 每 250ms 看一次文件，看到新值就 `SetWindowPos`
+ * 一次。**不动 `keepOnTop`**：那是持久开关，这里只表示"这一次叫到前面来"。
+ *
+ * @returns {{ok:boolean, raiseAt:number, error?:string}}
+ */
+export function setWindowRaise({ log = () => {}, env = process.env } = {}) {
+  const path = windowConfigPath(env);
+  const cfg = readJson(path);
+  const raiseAt = Date.now();
+  cfg.raiseAt = raiseAt;
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(cfg, null, 2), 'utf8');
+    renameSync(tmp, path);
+  } catch (e) {
+    const error = String(e?.message ?? e);
+    log(`写 ${path} 失败：${error}`);
+    return { ok: false, raiseAt, error };
+  }
+  return { ok: true, raiseAt };
+}
+
+/**
  * 窗口的完整状态，一句话能说清"为什么我看不见它"。
  *
  * `status` / `watch` 都把它带给模型 —— 以前模型只能去读 pid 和心跳文件自己猜，
