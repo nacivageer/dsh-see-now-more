@@ -370,6 +370,27 @@ def test_speak_scope_row(tmp):
         root.destroy()
 
 
+def test_mode_announce_hint(tmp):
+    """「点击选项即可变更当前感官模式」下面要有"切档会语音提示"那句（2026-12-04）。
+
+    这句在自绘 Canvas 里排成单行要 720px、栏内可用只有 414px，所以断成两行；
+    这里把两行拼回去对原句 —— 断行位置或措辞被改，都要一眼看得出来。
+    """
+    root, _c, _w, st, _calls = paint(tmp, None)
+    try:
+        rows = st['rows']
+        i = next(k for k, r in enumerate(rows)
+                 if r.get('kind') == 'header' and '感官模式' in r.get('text', ''))
+        tail = rows[i + 1:i + 3]
+        assert [r.get('kind') for r in tail] == ['hint', 'hint'], (
+            '模式标题下面没有那条说明：%r' % ([r.get('text') for r in rows[i:i + 3]],))
+        got = tail[0]['text'] + tail[1]['text']
+        assert got == '（若朗读范围不是【关】的状态，每次感官模式变更后都会语音提示当前模式。）', (
+            '说明的文字对不上：%r' % (got,))
+    finally:
+        root.destroy()
+
+
 def test_round_corners_source():
     """设置卡必须**抠**圆角：只把圆角画在黑色 Canvas 上，压在浅色窗口上四角是两块黑方块
     （2026-11-30 格报的「丢失圆角框」）。和主窗 / 回顾窗同一套：Toplevel + Canvas 都用
@@ -521,6 +542,7 @@ def main():
             test_write_retry(tmp)
             test_pointer_row(tmp)
             test_speak_scope_row(tmp)
+            test_mode_announce_hint(tmp)
             test_round_corners_source()
             test_header_style_source()
             test_dialog_round_source()

@@ -18,6 +18,7 @@ import { createSessionMirror, pushAssistantText } from './mirror.js';
 import { ensureConfiguredVoice, detachAdapters, attachedAdapters, configuredVoiceAdapter, lastVoiceError, lastVoiceErrorSpec } from './voice.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
 import { condenseForSpeech } from './condense.js';
+import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
@@ -912,6 +913,22 @@ async function registerAll(ctx) {
   };
 
   /**
+   * 切感官模式后念一句「现在是哪档」（2026-12-04）。
+   *
+   * **只在朗读范围不是「关」时念**：`off` 是用户明确说过的"不要声音"（那时只有 `say`
+   * 出声），模式播报一起挡掉；`notify` 也念 —— 它不是"新消息提示"，是切档的回执。
+   * 只有声音、不写气泡：这是一次操作的回执，不是聊天内容。
+   *
+   * 文案与"该不该念"的判断在 `mode-announce.js`（有单测）。
+   */
+  const announceMode = (mode) => {
+    if (!shouldAnnounceMode(speakScopeNow())) return;
+    const text = modeAnnounceText(mode);
+    if (!text) return;
+    try { emitSpeech({ text, state: 'due', origin: 'mode' }); } catch { /* 没声音不影响切档 */ }
+  };
+
+  /**
    * 被精炼掉的长文：`repeat` 点播的对象。
    *
    * 只存**真的被精炼过**的（短回复、已经念了全文的不进来）——用户 2026-12-03 指出
@@ -1240,11 +1257,19 @@ async function registerAll(ctx) {
    */
   const applyModeLive = async (next) => {
     const prev = runner.mode?.() ?? null;
+    /**
+     * 先把模式钉住、再念一句「现在是哪档」（2026-12-04）。
+     *
+     * 起采集 / 迁耳朵要几秒，等全做完再报就太慢；模式这一项在这一刻已经定了，
+     * 回执说它才准。下面 `listenOnly()` 会把记忆态改成 both、再钉回「仅听」——
+     * 那次不算新切档，直接 `runner.setMode()`，不重复念。
+     */
+    const pin = (m) => { runner.setMode(m); announceMode(m); };
     // **同一个值也要执行**：设置页点「视听都开」时可能配置里本来就是 both，
     // 但用户的意思是"现在就开始看"，跳过就变成了点了没反应（2026-11-19 实报）。
     try {
       if (next === 'audio') {
-        runner.setMode('audio');
+        pin('audio');
         const lp = ensureLoop(null, { listen: true });
         lp?.enterListen?.();
         lp?.setPinned?.(false);
@@ -1258,13 +1283,13 @@ async function registerAll(ctx) {
         runner.setMode('audio');
         syncFocus();
       } else if (next === 'none') {
-        runner.setMode('none');
+        pin('none');
         stopLoop('设置页切到无');
         try { runner.stop(); } catch { /* 已经停了 */ }
         syncFocus();
       } else {
         runner.clearHangUp?.('设置页开始看');
-        runner.setMode(next);
+        pin(next);
         await runner.start({ src: { kind: 'screen' }, audio: next === 'both' });
         ensureLoop(boundSessionNow());
         syncFocus();
@@ -2440,6 +2465,9 @@ async function registerAll(ctx) {
         const r = await runner.listenOnly({ region });
         syncFocus();
         const ok = r?.ok !== false;
+        // 切到「仅听」也念一句（和设置卡同一句）：模式换了就说一声 —— 画面已经停了，
+        // 声音是唯一还到得了人的通道（2026-12-04）。耳朵没开起来就不报「开着听觉」。
+        if (ok) announceMode('audio');
         /**
          * 留底那行**读实时状态**，不读 `listenOnly` 的返回值：那个只有
          * `{enabled, ok, engine, source}`，没有 `capturing` —— 拿它判会永远显示「没在采」

@@ -387,6 +387,10 @@ DeepSeek 那档要开放平台的 key（`platform.deepseek.com` 申请，和 DSH
 想听被省略的那条，对助手说「把前面的话全部读出来 / 我现在不方便看原文」，它会调用 `repeat`
 重读**最近一条被精炼掉的长文**；`repeat` 的 `rounds` 可以往回数（1 = 最近一条被精炼的）。
 
+**切感官模式会念一句**：`speakScope` 不是 `off` 时，切到某一档就用声音说一遍当前状态 ——
+「现在是视听都开着」/「现在只开了视觉」/「现在只开了听觉，会黑听抬头」/「现在全部感官关闭了」。
+设置卡上点「感官模式」、`see_now({mode})`、`action:"listen"` 都算；只出声、不写气泡。
+
 `full` 撞上付费音色（DeepSeek 官方）时**只念前 200 字**（等于 `reaction` 的上限），不会静默变哑；切到
 DeepSeek 那档时若 `speakScope` 本来是 `full`，会顺手落成 `reaction`。
 
