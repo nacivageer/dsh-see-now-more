@@ -30,7 +30,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -211,4 +211,56 @@ export async function attach(api, options = {}) {
   };
 }
 
+/**
+ * 预渲染到文件（重启告别用，见 `src/restart-bye.js`）：`SetOutputToWaveFile` 直接写 PCM，
+ * 不需要再转码。**不播放**。和 `speakOne` 共用 `prepareSpeech()`，标记处理只有一份。
+ */
+export async function render(text, { out, options = {} } = {}) {
+  if (process.platform !== 'win32') return { ok: false, reason: '`System.Speech` 只在 Windows 上可用' };
+  const probe = spawnSync('powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', 'Add-Type -AssemblyName System.Speech'],
+    { stdio: 'ignore', windowsHide: true, timeout: 15000 });
+  if (probe.status !== 0) return { ok: false, reason: 'PowerShell 里加载不了 System.Speech' };
+
+  const cfg = { ...readTtsConfig(), ...(options && typeof options === 'object' ? options : {}) };
+  const speech = prepareSpeech(text);
+  const ps = [
+    'Add-Type -AssemblyName System.Speech',
+    '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+    'if ($env:DSH_SAY_VOICE) { try { $s.SelectVoice($env:DSH_SAY_VOICE) } catch { } }',
+    'try { $s.Rate = [int]$env:DSH_SAY_RATE } catch { }',
+    // winsound 只认 PCM：指定 24 kHz / 16-bit / 单声道；个别系统上这个构造失败就退回默认格式
+    'try {',
+    '  $fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000, '
+      + '[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, '
+      + '[System.Speech.AudioFormat.AudioChannel]::Mono)',
+    '  $s.SetOutputToWaveFile($env:DSH_OUT, $fmt)',
+    '} catch { $s.SetOutputToWaveFile($env:DSH_OUT) }',
+    'if ($env:DSH_SAY_SSML) { $s.SpeakSsml($env:DSH_SAY_SSML) } else { $s.Speak($env:DSH_SAY_TEXT) }',
+    '$s.Dispose()',
+  ].join('; ');
+
+  const r = spawnSync('powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+    {
+      stdio: 'ignore', windowsHide: true, timeout: 60000,
+      env: {
+        ...process.env,
+        DSH_OUT: out,
+        DSH_SAY_TEXT: speech.text,
+        DSH_SAY_SSML: speech.ssml,
+        DSH_SAY_VOICE: cfg.voice || '',
+        DSH_SAY_RATE: String(toSapiRate(cfg.rate)),
+      },
+    });
+  if (r.status !== 0) return { ok: false, reason: `PowerShell 退出码 ${r.status}` };
+  try {
+    if (!statSync(out).size) return { ok: false, reason: '写出来的 wav 是空的' };
+  } catch {
+    return { ok: false, reason: '没有生成输出文件' };
+  }
+  return { ok: true };
+}
+
 export default attach;
+

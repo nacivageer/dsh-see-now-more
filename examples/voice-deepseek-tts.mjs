@@ -20,7 +20,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -182,4 +182,44 @@ export async function attach(api, options = {}) {
   };
 }
 
+/**
+ * 预渲染到文件（重启告别用，见 `src/restart-bye.js`）：调一次合成接口，把 wav 转成
+ * **PCM 24 kHz 单声道**（窗用 `winsound` 播，只认 PCM）。**不播放**。
+ *
+ * 计费口径和正常朗读一样：按实际送出去的字数算（这句 12 字，一次几分钱）；
+ * 缓存有效期间不会重复调用 —— 只有台词 / 声音配置变了才重合成。
+ */
+export async function render(text, { out, options = {} } = {}) {
+  const key = resolveKey(options);
+  if (!key) return { ok: false, reason: '没有可用的 DeepSeek API key' };
+  const voiceId = String(options?.voice_id ?? '').trim() || readVoice();
+  const base = String(options?.baseUrl ?? DEFAULT_BASE).replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${base}/v1/tools/tts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      // 接口不收 SSML：标记先剥掉（和 startOne 同一条规则）
+      body: JSON.stringify({ text: textForTts(text), voice_id: voiceId, format: 'wav' }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      return { ok: false, reason: `HTTP ${res.status} ${detail.slice(0, 120)}` };
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) return { ok: false, reason: '返回了空音频' };
+    writeFileSync(out, buf);
+    const tmp = `${out}.pcm.wav`;
+    const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', out,
+      '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', tmp],
+    { stdio: 'ignore', windowsHide: true, timeout: 60000 });
+    if (r.status !== 0) return { ok: false, reason: 'ffmpeg 转 PCM wav 失败' };
+    copyFileSync(tmp, out);
+    unlinkSync(tmp);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: String(e?.message ?? e).slice(0, 200) };
+  }
+}
+
 export default attach;
+

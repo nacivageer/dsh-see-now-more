@@ -16,6 +16,7 @@ import { appendSpoken, appendChat, appendNotice, lastSaidNote, lastSaidText, cha
 import { createTitleSync } from './titles.js';
 import { createSessionMirror, pushAssistantText } from './mirror.js';
 import { ensureConfiguredVoice, detachAdapters, attachedAdapters, configuredVoiceAdapter, lastVoiceError, lastVoiceErrorSpec } from './voice.js';
+import { ensureRestartBye, restartByeLine } from './restart-bye.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
 import { condenseForSpeech } from './condense.js';
 import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
@@ -969,6 +970,9 @@ async function registerAll(ctx) {
     void (async () => {
       try { await syncProviderCredential(); } catch { /* 读不到 key 就用现有环境 */ }
       try { await ensureConfiguredVoice({ log }); } catch { /* 没声音不影响写窗 */ }
+      // 顺手看一眼重启告别缓存：换了声音档之后，下一次朗读就把它刷新（不 await，
+      // 渲染最多一两秒，不能挡着这句出声）
+      void ensureRestartBye({ log });
       try { emitSpeech({ text: payload, state: 'due', origin: 'chat' }); } catch { /* 发声失败不影响写窗 */ }
     })();
   };
@@ -2030,6 +2034,8 @@ async function registerAll(ctx) {
       // 代价是一次 stat —— 挂载状态没变时 ensure 立刻返回，不会重复 import。
       await syncProviderCredential();
       await ensureConfiguredVoice({ log }).catch(() => { /* 声音永远不该挡住看屏幕 */ });
+      // 重启播报的 wav 也要跟着当前档走（切完档，下一次看屏幕调用就换成新嗓子）
+      void ensureRestartBye({ log });
 
       // **`say` 的唯一入口**，在**任何采集动作之前**处理。
       //
@@ -3058,6 +3064,8 @@ async function registerAll(ctx) {
                 ? `配了 ${voice.configured} 但没挂上（${voice.reason ?? '原因未知'}）`
                 : '没配 —— 写 ~/.dsh/voice.json 的 {"adapter":"…"} 才有声音'}`
             + `\n朗读范围：${SPEAK_NAME[tuning.speakScope ?? 'off'] ?? tuning.speakScope}`
+            // 重启告别：宿主活着时预渲染、窗在杀完旧进程后播（见 restart-bye.js）
+            + `\n重启播报：${restartByeLine()}`
             // 听声音（视频里的台词）：**"它不知道台词"时第一个要看的就是这一行**
             + `\n听声音：${listenLine(s.listen)}`
             // 留底（黑听抬头 P2-A）：帧数 / 内存 / 采集是否还活着
@@ -3085,6 +3093,29 @@ async function registerAll(ctx) {
     // 注册成功要留一行：出问题时"加载失败"（有 plugin-error.log）和"装了两份、被去重"
     // 是两回事，没有这行只能靠猜。
     log(`已注册工具 ${TOOL_NAME}（v${VERSION}）`);
+
+    /**
+     * 重启告别的一句：宿主活着的时候先把 wav 渲染好 —— 窗在宿主死后才能播（见
+     * `src/restart-bye.js`）。**不 await**：edge 合成要一两秒，不能挡注册和窗口连接；
+     * 生成失败只记一行，重启时窗读不到 wav 就不播。
+     */
+    void ensureRestartBye({ log }).then((r) => {
+      if (r?.disabled) log('重启播报：关闭（see-now.json 的 restartBye 为空）');
+      else if (!r?.ok) log(`重启播报：没生成（${r?.reason ?? '未知原因'}）`);
+      else if (!r?.cached) log(`重启播报：已生成 ${restartByeLine()}`);
+    }).catch(() => { /* 声音是可选能力，生成失败不影响任何东西 */ });
+
+    /**
+     * 周期检查重启播报的缓存（2026-12-04 实报：声音档切了，wav 还停在上一档）。
+     *
+     * 为什么用定时器而不是监听 `voice.json`：宿主没有文件监视，切档是窗写文件。
+     * `ensureRestartBye` 内部按指纹比对，没变时只读几个小文件；2 秒一拍覆盖
+     * 「切完档 → 过一会儿点重启」这个窗口。切档后如果马上调了 `see_now`，
+     * 工具入口那一刀会立刻刷新，不用等满 2 秒。
+     */
+    const byeTimer = setInterval(() => { void ensureRestartBye({ log }); }, 2_000);
+    if (typeof byeTimer.unref === 'function') byeTimer.unref();
+    disposers.push(() => clearInterval(byeTimer));
 
     /**
      * 宿主坐标 + 重启回执（2026-11-27，`0.1.1-more.39`）。

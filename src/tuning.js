@@ -59,6 +59,18 @@ export const TUNING_DEFAULTS = Object.freeze({
    */
   speakCondenseAt: 240,
   /**
+   * 重启 DSH 时窗里播的那句话（`restartBye`）。`null` / 空串 = 关掉播报。
+   *
+   * 为什么放这里而不是插件的工具参数：它是**窗**在宿主死掉之后播的（见
+   * `src/restart-bye.js`），不经过任何工具调用；宿主只负责把这句话预渲染成
+   * `~/.dsh/see-now/restart-bye.wav`，窗在杀完旧进程后用 winsound 播。
+   *
+   * 默认用英文拟声 `Uh hum`：中文音色念它比「咳咳」稳（「咳」是多音字，引擎会读成
+   * 叹词 hāi，听感像「嘿嘿」）；`A hum` 的 A 会被 SAPI 读成字母，`Uh` 在 edge / SAPI
+   * 下都读成半开口的「啊」。语音标记照常：`【…】` 是重读段。
+   */
+  restartBye: 'Uh hum，我等 dsh 重启好了再说',
+  /**
    * 任务模式下 `missed.jsonl` 的「单图内部空窗」阈值（秒）。
    *
    * 一张图里两个 keep 隔多远才算"这里真的没画面"。**不能拿帧间距当空窗**：
@@ -464,6 +476,19 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
   }
 
   /**
+   * 重启播报的台词：字符串 = 用这句；`null` / `false` / 空串 = 关。
+   *
+   * 为什么空串也算关、而不回默认：用户想关掉播报时，「删掉这一行」和「留一个空串」
+   * 都是很自然的写法，两种都该静默；类型写错（数字 / 数组）才回默认并报出来。
+   */
+  let restartBye = TUNING_DEFAULTS.restartBye;
+  if (raw.restartBye !== undefined) {
+    if (raw.restartBye === null || raw.restartBye === false) restartBye = null;
+    else if (typeof raw.restartBye === 'string') restartBye = raw.restartBye.trim() || null;
+    else warnings.push('restartBye 必须是字符串（null / 空串 = 关掉重启播报），已用默认台词');
+  }
+
+  /**
    * 感官模式：`see_now({mode})` 选过之后会写回这里，所以重开 DSH 沿用上次那档。
    * 写错（比如把一次性的 `audio` 写进配置）就退回默认并记一条 warn。
    */
@@ -584,6 +609,11 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
     speakScope: ['off', 'notify', 'reaction', 'full'].includes(raw.speakScope) ? raw.speakScope : 'off',
     /** 「精炼」门槛（字）：低于它照念原文；0 = 全部消息都过一遍（见 TUNING_DEFAULTS） */
     speakCondenseAt,
+    /**
+     * 重启播报的台词：非空字符串 = 播；`null` = 关（见 `src/restart-bye.js`）。
+     * 窗在杀完旧进程后直接播宿主预渲染的 wav，不再读这个值。
+     */
+    restartBye,
     /** 设置页点「检查当前选项是否生效」的时间戳 */
     checkAt: Number(raw.checkAt) || 0,
     idleCaptureMin,
