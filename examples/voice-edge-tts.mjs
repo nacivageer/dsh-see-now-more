@@ -38,6 +38,37 @@ export const adapterName = 'edge-tts';
 
 const DEFAULT_VOICE = 'zh-CN-XiaoxiaoNeural';
 
+/**
+ * 把一句话拆成「要念的段」（2026-12-04：一条消息里可以有两处重读）。
+ *
+ * edge 朗读接口一次最多认 **2 个** `<prosody>`（第 3 个起 `NoAudioReceived`），所以：
+ * - 0–1 处重读：沿用老路径（普通段 +10%，重读段单独一段 prosody，共 2 段）；
+ * - 2 处重读：两段重读各占一个 prosody，普通段按默认语速念（不再 +10%）——
+ *   第三个 prosody 会失败，只能这样折中；
+ * - 第 3 处起按普通念，但标记照样剥掉（不能把 `【】` 留在正文里被念出来）。
+ *
+ * @param {string} text 原始文本（可带 `【急】/【柔】` 前缀、`‖`、`**`）
+ * @returns {{t: string, strong: boolean}[]}
+ */
+export function speechSegments(text) {
+  const spoken = String(text ?? '')
+    .replace(/^【(急|柔)】/, '')
+    .replace(/‖/g, '，')
+    .replace(/\*\*/g, '');
+  const segs = [];
+  let last = 0;
+  let strong = 0;
+  for (const m of spoken.matchAll(/[〔【]([^〕】]+)[〕】]/g)) {
+    const pre = spoken.slice(last, m.index);
+    if (pre) segs.push({ t: pre, strong: false });
+    segs.push({ t: m[1], strong: strong < 2 });
+    strong += 1;
+    last = m.index + m[0].length;
+  }
+  if (last < spoken.length) segs.push({ t: spoken.slice(last), strong: false });
+  return segs;
+}
+
 function homeDir(env = process.env) {
   return env.DSH_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.dsh');
 }
@@ -221,26 +252,19 @@ export async function attach(api, options = {}) {
     }
     // **语音标记**（2026-11-20 定）：`〔…〕` = 重读段、`‖` = 换气口、`~` = 拖音、
     // `【急】/【柔】` = 情绪；`**加粗**` 只管气泡排版，进语音前先剥掉。
-    // 重读段交给 edge 自己的 SSML —— 服务端最多认 2 段 prosody，重读只能是一段连续文本。
     const spoken = String(ev.text).replace(/^【(急|柔)】/, '').replace(/‖/g, '，').replace(/\*\*/g, '');
     const tildes = (spoken.match(/~/g) ?? []).length;
     let rate = emp.baseRate;
     if (tildes > 0) rate = `-${Math.min(45, 22 + (tildes - 1) * 8)}%`;
+    // 两处重读：edge 只认 2 段 prosody，所以走「segs」这条路（普通段按默认语速）。
+    // 一处 / 没有：还是原来的 pre + emph + suf（普通段能拿到 +10%）。
+    const segs = speechSegments(ev.text);
+    const strongCount = segs.filter((s) => s.strong).length;
     try {
-      // 重读段：`〔…〕` 或 `【…】` 都收（情绪前缀 `【急】/【柔】` 已经在上面剥掉了）
-      const mm = /〔([^〕]+)〕|【([^】]+)】/.exec(spoken);
-      if (mm) {
-        const open = mm[0][0];
-        const close = open === '〔' ? '〕' : '】';
-        const i = mm.index;
-        const j = spoken.indexOf(close, i);
-        const pre = spoken.slice(0, i).replace(/~/g, '');
-        const emph = spoken.slice(i + 1, j).replace(/~/g, '');
-        const suf = spoken.slice(j + 1).replace(/~/g, '');
+      if (strongCount >= 2) {
         const spec = {
-          plain: pre + emph + suf,
-          pre, emph, suf,
-          preRate: rate, preVolume: emp.baseVolume,
+          plain: segs.map((s) => s.t.replace(/~/g, '')).join(''),
+          segs: segs.map((s) => ({ t: s.t.replace(/~/g, ''), strong: s.strong })),
           emphRate: emp.rate, emphVolume: emp.volume, emphPitch: emp.strongPitch,
           voice: cfg.voice, out: file,
         };
@@ -254,8 +278,36 @@ export async function attach(api, options = {}) {
           throw new Error('ssml synth failed');
         }
       } else {
-        const r = await runSynth(spoken.replace(/~/g, ''), rate, file);
-        if (!r.ok) throw new Error('synth failed');
+        // 重读段：`〔…〕` 或 `【…】` 都收（情绪前缀 `【急】/【柔】` 已经在上面剥掉了）
+        const mm = /〔([^〕]+)〕|【([^】]+)】/.exec(spoken);
+        if (mm) {
+          const open = mm[0][0];
+          const close = open === '〔' ? '〕' : '】';
+          const i = mm.index;
+          const j = spoken.indexOf(close, i);
+          const pre = spoken.slice(0, i).replace(/~/g, '');
+          const emph = spoken.slice(i + 1, j).replace(/~/g, '');
+          const suf = spoken.slice(j + 1).replace(/~/g, '');
+          const spec = {
+            plain: pre + emph + suf,
+            pre, emph, suf,
+            preRate: rate, preVolume: emp.baseVolume,
+            emphRate: emp.rate, emphVolume: emp.volume, emphPitch: emp.strongPitch,
+            voice: cfg.voice, out: file,
+          };
+          const specFile = join(tmpdir(), `dsh-say-${stamp}-spec.json`);
+          job.parts.push(specFile);
+          writeFileSync(specFile, JSON.stringify(spec), 'utf8');
+          const r = spawnSync(python, [join(import.meta.dirname, 'edge-ssml-synth.py'),
+            '--spec', specFile], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, timeout: 60000 });
+          if (r.status !== 0) {
+            if (process.env.DSH_VOICE_DEBUG) console.error('[edge-tts] helper stderr:', String(r.stderr).slice(-800));
+            throw new Error('ssml synth failed');
+          }
+        } else {
+          const r = await runSynth(spoken.replace(/~/g, ''), rate, file);
+          if (!r.ok) throw new Error('synth failed');
+        }
       }
       // 换气口：把内部静音压到 breathMs（逗号那口"气"本来 300–400ms，太长就成逗号了）
       if (hadBreath) {

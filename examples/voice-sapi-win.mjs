@@ -82,15 +82,20 @@ export function toSsml(text, { baseRate = '+10%', strongRate = '+0%', strongVolu
   const esc = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const plain = String(text).replace(/\*\*/g, '');
   const body = plain.split('‖').map((chunk) => {
-    const m = /[〔【]([^〕】]+)[〕】]/.exec(chunk);
     const slowTilde = (s) => esc(s).replace(/([^，。、！？；：…\s])~/g, '<prosody rate="x-slow">$1</prosody>');
-    if (!m) return `<prosody rate="${baseRate}">${slowTilde(chunk)}</prosody>`;
-    const pre = chunk.slice(0, m.index);
-    const emph = m[1];
-    const suf = chunk.slice(m.index + m[0].length);
-    return (pre ? `<prosody rate="${baseRate}">${slowTilde(pre)}</prosody>` : '')
-      + `<prosody rate="${strongRate}" volume="${strongVolume}">${esc(emph)}</prosody>`
-      + (suf ? `<prosody rate="${baseRate}">${slowTilde(suf)}</prosody>` : '');
+    // 一段里可以有**多处**重读（2026-12-04）：逐处切，普通部分各套一段 baseRate。
+    // SAPI 是一次合成，能挂多少段 prosody 都行（edge 那边受「最多 2 段」限制）。
+    let out = '';
+    let last = 0;
+    for (const m of chunk.matchAll(/[〔【]([^〕】]+)[〕】]/g)) {
+      const pre = chunk.slice(last, m.index);
+      if (pre) out += `<prosody rate="${baseRate}">${slowTilde(pre)}</prosody>`;
+      out += `<prosody rate="${strongRate}" volume="${strongVolume}">${esc(m[1])}</prosody>`;
+      last = m.index + m[0].length;
+    }
+    const rest = chunk.slice(last);
+    if (rest || !out) out += `<prosody rate="${baseRate}">${slowTilde(rest)}</prosody>`;
+    return out;
   }).join('<break time="200ms"/>');
   return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-CN">${body}</speak>`;
 }
