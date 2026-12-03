@@ -343,6 +343,33 @@ def test_pointer_row(tmp):
         root.destroy()
 
 
+def test_speak_scope_row(tmp):
+    """收起那一行只显示短名「精炼」，括号说明只在展开列表里出现（2026-12-04）。
+
+    要坏得出来的两种：
+    - 收起行照抄展开列表的显示名：右对齐的单行字一路顶到左边的「朗读范围」，两个字贴在一起；
+    - 为了收起行短，把 `SPEAK_OPTIONS` 也一起改短：展开列表里就再也看不到「可指定朗读某轮发言全文」。
+    """
+    root, c, w, st, _calls = paint(tmp, None, extra={'speakScope': 'full'})
+    try:
+        def texts(tag):
+            return [c.itemcget(i, 'text') for i in c.find_all()
+                    if c.type(i) == 'text' and tag in c.gettags(i)]
+
+        row = texts('scoperow')
+        assert '精炼' in row, '收起行没显示短名「精炼」：%r' % (row,)
+        assert not [t for t in row if '（' in t], '收起行还带着括号说明：%r' % (row,)
+
+        # 展开：实例里那一档仍然带说明（短名只属于收起行）
+        w._scope_menu = True
+        w.__class__._settings_paint(w)
+        opt = texts('scopelabel_full')
+        assert opt == ['精炼（可指定朗读某轮发言全文）'], (
+            '展开列表里的 full 档改短了：%r' % (opt,))
+    finally:
+        root.destroy()
+
+
 def test_round_corners_source():
     """设置卡必须**抠**圆角：只把圆角画在黑色 Canvas 上，压在浅色窗口上四角是两块黑方块
     （2026-11-30 格报的「丢失圆角框」）。和主窗 / 回顾窗同一套：Toplevel + Canvas 都用
@@ -493,6 +520,7 @@ def main():
             test_saved_offset(tmp)
             test_write_retry(tmp)
             test_pointer_row(tmp)
+            test_speak_scope_row(tmp)
             test_round_corners_source()
             test_header_style_source()
             test_dialog_round_source()

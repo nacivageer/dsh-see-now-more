@@ -9468,6 +9468,16 @@ class LiveGlass:
                     "reaction": "陪看即时反应",
                     "full": "精炼（可指定朗读某轮发言全文）"}
 
+    def _speak_short_label(self, val: str) -> str:
+        """收起那一行的显示名：只留括号前那半截（2026-12-04）。
+
+        收起行是右对齐的单行字，「精炼（可指定朗读某轮发言全文）」会一路顶到左边的
+        「朗读范围」，两个字都快贴上了；括号里的说明只留在展开列表里。
+        **从 `SPEAK_LABELS` 派生**、不手写第二份：改一处漏另一处，两处就开始漂。
+        """
+        label = self.SPEAK_LABELS.get(val, val)
+        return label.split("（", 1)[0].strip() or label
+
     # 值 → 颜色：跟标题栏那颗感官点**用同一套**（FOCUS_LIVE / FOCUS_VISION /
     # FOCUS_AUDIO / FOCUS_OFF），这样窗上和设置页不会出现两种绿。
     MODE_COLORS = {"both": FOCUS_LIVE, "vision": FOCUS_VISION,
@@ -9899,7 +9909,7 @@ class LiveGlass:
                 c.create_text(36, (y0 + y1) // 2, text="朗读范围", anchor="w",
                               fill="#dfe9f6", font=f11, tags=("scoperow",))
                 c.create_text(cw - 46, (y0 + y1) // 2,
-                              text=self.SPEAK_LABELS.get(sv, sv), anchor="e",
+                              text=self._speak_short_label(sv), anchor="e",
                               fill=("#8fd3ff" if sv != "off" else "#77859a"),
                               font=f11b, tags=("scoperow",))
                 c.create_text(cw - 26, (y0 + y1) // 2,
