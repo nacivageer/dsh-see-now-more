@@ -2,6 +2,18 @@
 
 本文件从 `0.0.4` 起记录；更早的版本见 GitHub Releases。
 
+## [0.1.1-more.57] - 2026-12-04
+
+### Fixed — 开窗改走计划任务：既在 Job 外，又保得住 High
+
+- `.56` 用 explorer 拉窗：出了 Job，但 explorer 那条链给的是 **Medium**，而 DSH 是 **High** ——
+  重启时 `taskkill` 被拒（`restart.log` 里「拒绝访问」）；`CREATE_BREAKAWAY_FROM_JOB` 实测也被拒
+  （code=5），断不开 Job。
+- 改成 `schtasks /create … /rl HIGHEST` + `/run` 起窗：任务跑在服务进程里（不在 Electron 的
+  Job 里）、在用户会话里（窗看得见）、拿得到 High（杀得动 DSH）。探活仍等窗自己写的 pid
+  文件（最多 6 秒）；`.cmd` 只能 ASCII，过不了退回直连 spawn；`DSH_SEE_WINDOW_DIRECT=1`
+  可强制直连（测试 / 排障）。
+
 ## [0.1.1-more.56] - 2026-12-04
 
 ### Fixed — 开窗落在 DSH 的 Job 里，重启时窗跟着被收掉
