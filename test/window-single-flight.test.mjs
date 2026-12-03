@@ -72,6 +72,19 @@ test('并发两次只真的起一个进程（这台机器没有可用 python 就
   const probe = probePython(PY, { timeoutMs: 20_000 });
   if (!probe.ok) return;                       // 环境没有 python：上面那条已经覆盖闸的语义
 
+  // 这条测的是 spawn 单飞与 pid 写入：走直连那条路（绕 Job 的 explorer 路径拿不到子进程，
+  // pid 由真窗自己写，假脚本不写）。绕 Job 的脚本生成另有 test/window-job-escape.test.mjs。
+  const savedDirect = process.env.DSH_SEE_WINDOW_DIRECT;
+  process.env.DSH_SEE_WINDOW_DIRECT = '1';
+  try {
+    await runSingleFlight(home);
+  } finally {
+    if (savedDirect === undefined) delete process.env.DSH_SEE_WINDOW_DIRECT;
+    else process.env.DSH_SEE_WINDOW_DIRECT = savedDirect;
+  }
+}));
+
+async function runSingleFlight(home) {
   const dir = join(home, 'probe');
   rmSync(dir, { recursive: true, force: true });
   const script = join(home, 'slow-window.py');
@@ -116,4 +129,4 @@ test('并发两次只真的起一个进程（这台机器没有可用 python 就
     }
     killTree(pid);
   }
-}));
+}

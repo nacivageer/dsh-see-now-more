@@ -463,6 +463,81 @@ export function openWindow(opts = {}) {
   return opening;
 }
 
+/** 起窗走不走「绕开 Job」那条路（Windows 默认走；`DSH_SEE_WINDOW_DIRECT=1` 强制直连，测试用）。 */
+function useJobEscape() {
+  return process.platform === 'win32' && process.env.DSH_SEE_WINDOW_DIRECT !== '1';
+}
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 生成「绕开 Job」用的两个一次性脚本（纯函数，给单测）。
+ *
+ * 为什么要有这条路（2026-12-04 实报）：从 DSH 里 spawn 的窗继承 Electron 的 Job；
+ * DSH 重启一杀 app，Job 一关就把窗一起收掉 —— `restart.log` 停在「结论：可以重启」，
+ * 重启只做一半。`explorer.exe` 不在这个 Job 里，让它拉 wscript、wscript 再跑一个
+ * `.cmd`（set 环境 + 起 pythonw），新窗就是 `NO_JOB`。
+ *
+ * `.cmd` / `.vbs` **只能是 ASCII**（A21：cmd / WSH 按 OEM 代码页读文件，非 ASCII 会解析崩）；
+ * 路径或环境值里出现过不了 ASCII / 引号 / `%` 的字符就返回 `null`，调用方退回直连 spawn。
+ *
+ * @returns {{cmd:string,vbs:string}|null}
+ */
+export function buildEscapeLauncher({ python, script, env, logFile, cmdPath, vbsPath }) {
+  const keys = Object.keys(env ?? {})
+    .filter((k) => k === 'DSH_VIDEO_CACHE_DIR' || k.startsWith('DSH_'))
+    .sort();
+  const lines = ['@echo off'];
+  for (const k of keys) {
+    const v = String(env[k] ?? '');
+    // `.cmd` 里 `"` 和 `%` 都会变味；真碰到就退回直连（极罕见）
+    if (/["%]/.test(v)) return null;
+    lines.push(`set "${k}=${v}"`);
+  }
+  lines.push(`"${python}" "${script}" >> "${logFile}" 2>&1`);
+  const cmd = `${lines.join('\r\n')}\r\n`;
+  const vbs = `CreateObject("WScript.Shell").Run "cmd /c ""${cmdPath}""", 0, False\r\n`;
+  if (/[^\x00-\x7F]/.test(cmd) || /[^\x00-\x7F]/.test(vbs)) return null;
+  return { cmd, vbs };
+}
+
+/**
+ * 用 explorer → wscript → cmd 把窗起在 Job 外，等它自己写出 pid 文件。
+ *
+ * 拿不到子进程句柄（explorer 转了一手），所以探活从「看它 700ms 内有没有退出」
+ * 换成「等 `window.py` 启动时写的那份 pid 文件」；超时就当这个解释器失败。
+ */
+async function spawnEscaped({ python, script, env, settleMs = 700, log = () => {} }) {
+  const base = join(tmpdir(), `dsh-see-window-${process.pid}-${Date.now()}`);
+  const cmdPath = `${base}.cmd`;
+  const vbsPath = `${base}.vbs`;
+  const files = buildEscapeLauncher({
+    python, script, env, logFile: logPath(), cmdPath, vbsPath,
+  });
+  if (!files) return false;
+  try {
+    writeFileSync(cmdPath, files.cmd, 'ascii');
+    writeFileSync(vbsPath, files.vbs, 'ascii');
+  } catch { return false; }
+  // 旧 pid 先清掉：新窗启动时会自己写一份，轮询别读到死进程
+  try { unlinkSync(pidPath()); } catch { /* 本来就没有 */ }
+  try {
+    spawn('explorer.exe', [vbsPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref?.();
+  } catch { return false; }
+  const waitMs = Math.max(6000, settleMs);
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    if (windowPidAlive()) {
+      try { unlinkSync(cmdPath); } catch { /* 还被占着就留给 tmp */ }
+      try { unlinkSync(vbsPath); } catch { /* 同上 */ }
+      return true;
+    }
+    await sleepMs(120);
+  }
+  log(`[window] explorer 起 ${python} 后 ${waitMs}ms 内没等到 pid 文件`);
+  return false;
+}
+
 /**
  * 开窗（幂等）。
  *
@@ -513,6 +588,25 @@ async function openWindowOnce({ force = false, log = () => {}, settleMs = 700, s
       continue;
     }
 
+    const env = {
+      ...process.env,
+      // 关键：窗口按这个目录找 chat.jsonl，指到我们自己的目录，
+      // 既不会读到陪看的消息，也不会把我们的消息写进陪看那条流
+      DSH_VIDEO_CACHE_DIR: chatDir(),
+    };
+
+    // **起在 Job 外面**（2026-12-04）：直接 spawn 的窗会继承 Electron 的 Job，
+    // DSH 重启一关 Job 就把它收掉，重启只做一半。explorer + wscript 那条路出去的
+    // 进程不在这棵树里（`windowPidAlive` 探活，见 `spawnEscaped`）。
+    if (useJobEscape()) {
+      const escaped = await spawnEscaped({ python, script, env, settleMs, log });
+      if (!escaped) {
+        tried.push(`${python}（explorer 起窗没等到 pid 文件）`);
+        continue;
+      }
+      return { ok: true, script, from, python };
+    }
+
     let errFd = 'ignore';
     try { errFd = openSync(logPath(), 'a'); } catch { /* 打不开日志就丢掉 */ }
 
@@ -522,12 +616,7 @@ async function openWindowOnce({ force = false, log = () => {}, settleMs = 700, s
         stdio: ['ignore', errFd, errFd],
         detached: true,
         windowsHide: true,
-        env: {
-          ...process.env,
-          // 关键：窗口按这个目录找 chat.jsonl，指到我们自己的目录，
-          // 既不会读到陪看的消息，也不会把我们的消息写进陪看那条流
-          DSH_VIDEO_CACHE_DIR: chatDir(),
-        },
+        env,
       });
     } catch (e) {
       tried.push(`${python}（spawn 失败：${e?.message ?? e}）`);
