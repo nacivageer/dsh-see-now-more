@@ -145,6 +145,15 @@ export async function attach(api, options = {}) {
   let alive = true;
   let seq = 0;
   const job_synth = new Set();
+  /**
+   * 正在念的时候又来的消息：**排队，不丢**（2026-12-03）。
+   *
+   * 以前这里是直接发 `skipped` 然后 return —— 一条三分钟的长文念到一半，
+   * 这期间来的新消息永远不补，用户只能等"下一条新消息"才重新听到声音。
+   * 队列上限 2：再多就丢最旧的并留 `skipped`，朗读不能永远追不上现在。
+   */
+  const pending = [];
+  const MAX_PENDING = 2;
 
   const cleanup = (file) => { try { unlinkSync(file); } catch { /* 已经没了 */ } };
 
@@ -175,6 +184,13 @@ export async function attach(api, options = {}) {
       '-c:a', 'libmp3lame', '-b:a', '48k', outF], { stdio: 'ignore', windowsHide: true });
     return r.status === 0 ? outF : file;
   };
+
+  /** 当前这条念完（或合成失败）后，接上排队里的下一条。 */
+  function drain() {
+    if (!alive) { pending.length = 0; return; }
+    const next = pending.shift();
+    if (next) startOne(next);
+  }
 
   const startOne = async (ev) => {
     const stamp = `${process.pid}-${Date.now()}-${(seq += 1)}`;
@@ -267,9 +283,13 @@ export async function attach(api, options = {}) {
       }
       job.play = play;
       try { api.emitSpoken({ text: ev.text, at: ev.at }); } catch { /* 上报失败不影响念 */ }
+      let finished = false;
       const done = () => {
+        if (finished) return;      // close / error 可能都来一遍，收拾一次就够
+        finished = true;
         for (const f of [file, ...job.parts]) cleanup(f);
         if (synth === job) synth = null;
+        drain();
       };
       play.on('close', done);
       play.on('error', done);
@@ -278,6 +298,7 @@ export async function attach(api, options = {}) {
       try { api.emitSpeech({ text: ev.text, at: ev.at ?? null, state: 'skipped' }); } catch { /* 没人听 */ }
       for (const f of [file, ...job.parts]) cleanup(f);
       if (synth === job) synth = null;
+      drain();
     }
   };
 
@@ -286,7 +307,12 @@ export async function attach(api, options = {}) {
     const text = String(ev.text ?? '').trim();
     if (!text || !alive) return;
     if (synth) {
-      try { api.emitSpeech({ text, at: ev.at ?? null, state: 'skipped' }); } catch { /* 没人听也无所谓 */ }
+      // 正在念：排着，念完接着说。**别再丢掉** —— 丢了就永远不会补。
+      if (pending.length >= MAX_PENDING) {
+        const old = pending.shift();
+        try { api.emitSpeech({ text: old.text, at: old.at ?? null, state: 'skipped' }); } catch { /* 没人听也无所谓 */ }
+      }
+      pending.push({ text, at: ev.at ?? null });
       return;
     }
     startOne({ text, at: ev.at ?? null });
@@ -294,6 +320,7 @@ export async function attach(api, options = {}) {
 
   return () => {
     alive = false;
+    pending.length = 0;
     try { off?.(); } catch { /* 已经退订 */ }
     for (const c of [...job_synth]) { try { c.kill(); } catch { /* 已经没了 */ } }
     job_synth.clear();

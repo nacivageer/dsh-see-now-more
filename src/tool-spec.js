@@ -46,7 +46,7 @@ export const TOOL_NAME = 'see_now';
  */
 export const ACTION_VALUES = Object.freeze([
   'watch', 'peek', 'listen', 'lift', 'start', 'stop', 'status', 'window', 'region', 'crop', 'bloodbar', 'pointer',
-  'restart',
+  'restart', 'repeat',
 ]);
 
 export function seeNowToolSpec() {
@@ -94,6 +94,9 @@ export function seeNowToolSpec() {
           + '- `pointer` — 在 `x,y` 画圈/箭头并**停住等**（默认关）：等用户点了（`click`，报圈里/圈外）、'
           + '那儿换了窗口（`change`）、或到点（`timeout`）。他要「指给我看」时用；**配 `say` 把指令送进'
           + '悬浮窗**（先气泡再画圈；他常切在别的会话）。没开时直接返回未启用，别自己改他配置。\n'
+          + '- `repeat` — 用户说「把前面的话全部读出来 / 我现在不方便看原文」时用：重读最近一条'
+          + '**被精炼掉**的长文全文（不是最近一条回复）。`rounds` 1 = 最近一条被精炼的，2 = 再往前。'
+          + '会在这一轮结束后接在你的确认后面念。\n'
           + '- `restart` — 排一次 DSH 重启（改完插件用）：只排队，回执见下一次 `status`。',
       },
       say: {
@@ -102,6 +105,12 @@ export function seeNowToolSpec() {
           + '**加粗只影响气泡，不影响朗读**；语音只认语气标记：`〔…〕`（或 `【…】`，只能一段）标重读、'
           + '`‖` 换气口（短顿，不是逗号）、`~` 拖音；开头 `【急】` / `【柔】` 让整句更快 / 更慢。'
           + '「（发抖）」这类表演提示不念；标记只影响念法，气泡里不显示。',
+      },
+      rounds: {
+        type: 'integer',
+        default: 1,
+        description: 'With `action:"repeat"`: 往回数第几条**被精炼掉**的正文（1 = 最近一条被精炼的）。'
+          + '短回复本来就会整条念，不进这个队列。',
       },
       seconds: {
         type: 'integer',

@@ -83,8 +83,22 @@ export async function attach(api, options = {}) {
   let job = null;
   let alive = true;
   let seq = 0;
+  /**
+   * 正在合成/播放时又来的消息：排队，念完接着说（2026-12-03）。
+   * 以前直接发 `skipped` 丢掉，长文念到一半来的新消息永远不补。
+   * 上限 2：再多丢最旧的，朗读不能永远追不上现在。
+   */
+  const pending = [];
+  const MAX_PENDING = 2;
 
   const cleanup = (file) => { try { unlinkSync(file); } catch { /* 已经没了 */ } };
+
+  /** 当前这条念完（或失败）后，接上排队里的下一条。 */
+  function drain() {
+    if (!alive) { pending.length = 0; return; }
+    const next = pending.shift();
+    if (next) void startOne(next);
+  }
 
   const startOne = async (ev) => {
     const file = join(tmpdir(), `dsh-ds-tts-${process.pid}-${Date.now()}-${(seq += 1)}.wav`);
@@ -107,7 +121,7 @@ export async function attach(api, options = {}) {
       const buf = Buffer.from(await res.arrayBuffer());
       if (!buf.length) throw new Error('返回了空音频');
       writeFileSync(file, buf);
-      if (!alive) { cleanup(file); return; }
+      if (!alive) { cleanup(file); job = null; return; }
       let play;
       try {
         play = spawn(ffplay, ['-nodisp', '-autoexit', '-loglevel', 'quiet', file],
@@ -115,12 +129,20 @@ export async function attach(api, options = {}) {
       } catch {
         cleanup(file);
         job = null;
+        drain();
         return;
       }
       job.play = play;
       // ffplay 起来 = 马上出声
       try { api.emitSpoken({ text: ev.text, at: ev.at }); } catch { /* 上报失败不影响念 */ }
-      const done = () => { cleanup(file); if (job?.play === play) job = null; };
+      let finished = false;
+      const done = () => {
+        if (finished) return;      // close / error 可能都来一遍
+        finished = true;
+        cleanup(file);
+        if (job?.play === play) job = null;
+        drain();
+      };
       play.on('close', done);
       play.on('error', done);
     } catch {
@@ -128,6 +150,7 @@ export async function attach(api, options = {}) {
       try { api.emitSpeech({ text: ev.text, at: ev.at ?? null, state: 'skipped' }); } catch { /* 没人听 */ }
       cleanup(file);
       job = null;
+      drain();
     }
   };
 
@@ -136,7 +159,12 @@ export async function attach(api, options = {}) {
     const text = String(ev.text ?? '').trim();
     if (!text || !alive) return;
     if (job) {
-      try { api.emitSpeech({ text, at: ev.at ?? null, state: 'skipped' }); } catch { /* 没人听也无所谓 */ }
+      // 正在念：排着，念完接着说。**别再丢掉** —— 丢了就永远不会补。
+      if (pending.length >= MAX_PENDING) {
+        const old = pending.shift();
+        try { api.emitSpeech({ text: old.text, at: old.at ?? null, state: 'skipped' }); } catch { /* 没人听也无所谓 */ }
+      }
+      pending.push({ text, at: ev.at ?? null });
       return;
     }
     void startOne({ text, at: ev.at ?? null });
@@ -144,6 +172,7 @@ export async function attach(api, options = {}) {
 
   return () => {
     alive = false;
+    pending.length = 0;
     try { off?.(); } catch { /* 已经退订 */ }
     if (job) {
       try { job.play?.kill(); } catch { /* 已经没了 */ }

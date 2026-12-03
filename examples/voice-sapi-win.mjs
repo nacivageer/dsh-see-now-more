@@ -128,6 +128,20 @@ export async function attach(api, options = {}) {
   const rate = toSapiRate(cfg.rate);
   let current = null;
   let alive = true;
+  /**
+   * 正在念的时候又来的消息：排队，念完接着说（2026-12-03）。
+   * 以前直接发 `skipped` 丢掉，长文念到一半来的新消息永远不补。
+   * 上限 2：再多丢最旧的，朗读不能永远追不上现在。
+   */
+  const pending = [];
+  const MAX_PENDING = 2;
+
+  /** 当前这条念完后，接上排队里的下一条。 */
+  function drain() {
+    if (!alive) { pending.length = 0; return; }
+    const next = pending.shift();
+    if (next) speakOne(next);
+  }
 
   const speakOne = (ev) => {
     const speech = prepareSpeech(ev.text);
@@ -147,13 +161,20 @@ export async function attach(api, options = {}) {
           },
         });
     } catch {
+      drain();          // 起不来也要把队列往下推，别把下一条吊死
       return;
     }
     current = child;
     // 进程起来了 = 马上就出声，此刻上报才对得上展示层
     try { api.emitSpoken({ text: ev.text, at: ev.at }); } catch { /* 上报失败不影响念 */ }
 
-    const done = () => { if (current === child) current = null; };
+    let finished = false;
+    const done = () => {
+      if (finished) return;        // close / error 可能都来一遍
+      finished = true;
+      if (current === child) current = null;
+      drain();
+    };
     child.on('close', done);
     child.on('error', done);
   };
@@ -163,7 +184,12 @@ export async function attach(api, options = {}) {
     const text = String(ev.text ?? '').trim();
     if (!text || !alive) return;
     if (current) {
-      try { api.emitSpeech({ text, at: ev.at ?? null, state: 'skipped' }); } catch { /* 没人听也无所谓 */ }
+      // 正在念：排着，念完接着说。**别再丢掉** —— 丢了就永远不会补。
+      if (pending.length >= MAX_PENDING) {
+        const old = pending.shift();
+        try { api.emitSpeech({ text: old.text, at: old.at ?? null, state: 'skipped' }); } catch { /* 没人听也无所谓 */ }
+      }
+      pending.push({ text, at: ev.at ?? null });
       return;
     }
     speakOne({ text, at: ev.at ?? null });
@@ -171,6 +197,7 @@ export async function attach(api, options = {}) {
 
   return () => {
     alive = false;
+    pending.length = 0;
     try { off?.(); } catch { /* 已经退订 */ }
     if (current) {
       try { current.kill(); } catch { /* 已经没了 */ }

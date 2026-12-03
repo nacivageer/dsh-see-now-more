@@ -50,6 +50,15 @@ export const TUNING_DEFAULTS = Object.freeze({
   // 「上一句说多久，就等多久再叫下一轮」（见 pacing.js）。false = 退回固定 8 秒。
   speechPacing: true,
   /**
+   * 「精炼」朗读的门槛（字）：正文短于这个数就不精炼，照念原文。
+   *
+   * 为什么不按长度决定精不精炼：用户 2026-12-03 的判据是「看内容」——一条 700 字的
+   * 回复可能只有开头和结尾值得听。这个数只挡住"太短、没什么可丢"的消息，
+   * 真正的挑选在 `condense.js`（证据/代码丢掉，判断/提问留下）。
+   * 0 = 所有消息都过一遍精炼。
+   */
+  speakCondenseAt: 240,
+  /**
    * 任务模式下 `missed.jsonl` 的「单图内部空窗」阈值（秒）。
    *
    * 一张图里两个 keep 隔多远才算"这里真的没画面"。**不能拿帧间距当空窗**：
@@ -441,6 +450,20 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
   const session = readBoundSession(raw, warnings);
 
   /**
+   * 「精炼」门槛（字）：低于这个数不精炼，照念原文。0 = 全部消息都过一遍。
+   * 越界退回默认并记一条 warn —— 和同一份配置里其它数值项一个姿势。
+   */
+  const speakCondenseAt = clampInt(
+    raw.speakCondenseAt, 0, 20000, TUNING_DEFAULTS.speakCondenseAt,
+  );
+  if (raw.speakCondenseAt !== undefined && speakCondenseAt === TUNING_DEFAULTS.speakCondenseAt) {
+    const n = Number(raw.speakCondenseAt);
+    if (!(Number.isInteger(n) && n >= 0 && n <= 20000)) {
+      warnings.push(`speakCondenseAt 必须是 0–20000 的整数（0 = 全部精炼），已用默认 ${TUNING_DEFAULTS.speakCondenseAt}`);
+    }
+  }
+
+  /**
    * 感官模式：`see_now({mode})` 选过之后会写回这里，所以重开 DSH 沿用上次那档。
    * 写错（比如把一次性的 `audio` 写进配置）就退回默认并记一条 warn。
    */
@@ -558,6 +581,8 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
      * `full` 只在免费声音（edge-tts / SAPI）下生效 —— DeepSeek 官方音色按字符计费。
      */
     speakScope: ['off', 'notify', 'reaction', 'full'].includes(raw.speakScope) ? raw.speakScope : 'off',
+    /** 「精炼」门槛（字）：低于它照念原文；0 = 全部消息都过一遍（见 TUNING_DEFAULTS） */
+    speakCondenseAt,
     /** 设置页点「检查当前选项是否生效」的时间戳 */
     checkAt: Number(raw.checkAt) || 0,
     idleCaptureMin,

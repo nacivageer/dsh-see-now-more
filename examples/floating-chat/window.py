@@ -954,6 +954,7 @@ class LiveGlass:
         self._editing = False
         self._hidden = False
         self._cfg_key = None
+        self._last_raise_at = 0     # 入口按钮的「叫到前面」请求：只认比它新的 raiseAt
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -1434,6 +1435,41 @@ class LiveGlass:
                 self.root.lift()
             except Exception:
                 pass
+
+    def _raise_once(self) -> None:
+        """入口按钮点一下：把主窗顶到**普通窗口**的最前面，**不改**「保持置顶」开关。
+
+        和 `_raise_window()` 分开：那个是"重新显示"用的，关着置顶时只 lift、不压别人；
+        这个是用户明确点了入口，要把被别的窗口盖住的窗叫回来。
+
+        关着置顶时 `lift()` 和 `SetWindowPos(HWND_TOP)` 都不够 —— 这个窗带
+        `WS_EX_NOACTIVATE`，Windows 不让它越过前台窗口。实测可行的路是**临时翻一次
+        topmost**：`HWND_TOPMOST` 把它抬到最前，紧接着 `HWND_NOTOPMOST` 退回普通带；
+        两步都不激活、不抢焦点，结束时的 topmost 位是 false —— **开关本身没动**
+        （`see-now.json` 的 keepOnTop 还是 false，看门狗下一拍也不会把它顶起来）。
+        """
+        if keep_on_top_enabled(self._settings_cached()):
+            self._apply_topmost(True)
+            return
+        try:
+            hwnd = int(self.root.winfo_id())
+            u = ctypes.windll.user32
+            top = u.GetAncestor(wintypes.HWND(hwnd), 2)      # GA_ROOT = 2
+            if top:
+                # 0x0001 = NOSIZE / 0x0002 = NOMOVE / 0x0010 = NOACTIVATE
+                flags = 0x0001 | 0x0002 | 0x0010
+                u.SetWindowPos(wintypes.HWND(top), wintypes.HWND(-1), 0, 0, 0, 0, flags)  # TOPMOST
+                u.SetWindowPos(wintypes.HWND(top), wintypes.HWND(-2), 0, 0, 0, 0, flags)  # NOTOPMOST
+        except Exception:
+            pass
+        try:
+            self.root.lift()
+        except Exception:
+            pass
+        try:
+            self.root.lift()
+        except Exception:
+            pass
 
     # ---- 协议 ----
 
@@ -1928,8 +1964,20 @@ class LiveGlass:
         if key == self._cfg_key:
             return
         self._cfg_key = key
-        want = bool(read_config().get("hidden"))
+        cfg = read_config()
+        want = bool(cfg.get("hidden"))
+        # 入口按钮点一下：宿主写一个新的 raiseAt，这里只认比上次新的值。
+        # 和 hidden 分开处理 —— 它**不改**「保持置顶」，只是这一次叫到前面。
+        try:
+            raise_at = int(cfg.get("raiseAt") or 0)
+        except (TypeError, ValueError):
+            raise_at = 0
+        raise_req = bool(raise_at and raise_at != self._last_raise_at)
+        if raise_req:
+            self._last_raise_at = raise_at
         if want == self._hidden:
+            if raise_req and not want:
+                self._raise_once()
             return
         self._hidden = want
         try:
@@ -1942,6 +1990,8 @@ class LiveGlass:
                 # 重新显示时那一行和标题栏的点都得补画一次，否则重新出现的第一屏
                 # 会是"旧状态"（2026-11-16 与"点/字不同色"同一批修的）。
                 self._draw_focus_line()
+                if raise_req:
+                    self._raise_once()
         except Exception:
             self._hidden = not want
 
@@ -9409,11 +9459,14 @@ class LiveGlass:
                      ("deepseek", "DeepSeek（海星）"), ("sapi", "SAPI（系统）"))
     VOICE_LABELS = {"off": "关", "sapi": "SAPI", "edge": "edge-tts",
                     "deepseek": "DeepSeek", "custom": "自定义"}
-    # 朗读范围（写 see-now.json，重启生效）：关 / 只提示 / 陪看即时反应 / 全文
+    # 朗读范围（写 see-now.json，重启生效）：关 / 只提示 / 陪看即时反应 / 精炼
+    # `full` 这个值保留是为了兼容旧配置；显示名 2026-12-03 改成「精炼（可指定朗读某轮发言全文）」。
     SPEAK_OPTIONS = (("off", "关"), ("notify", "仅提示新消息"),
-                     ("reaction", "陪看即时反应"), ("full", "全文"))
+                     ("reaction", "陪看即时反应"),
+                     ("full", "精炼（可指定朗读某轮发言全文）"))
     SPEAK_LABELS = {"off": "关", "notify": "仅提示新消息",
-                    "reaction": "陪看即时反应", "full": "全文"}
+                    "reaction": "陪看即时反应",
+                    "full": "精炼（可指定朗读某轮发言全文）"}
 
     # 值 → 颜色：跟标题栏那颗感官点**用同一套**（FOCUS_LIVE / FOCUS_VISION /
     # FOCUS_AUDIO / FOCUS_OFF），这样窗上和设置页不会出现两种绿。
@@ -10100,7 +10153,7 @@ class LiveGlass:
         cur, _ = self._voice_mode()
         if value != cur:
             self._voice_apply(value)
-        # 防呆：切到付费音色时，「全文」自动落成「陪看即时反应」（2026-11-20 用户要求）
+        # 防呆：切到付费音色时，「精炼」自动落成「陪看即时反应」（2026-11-20 用户要求）
         if value == "deepseek":
             data = self._settings_read()
             if str(data.get("speakScope") or "off") == "full":

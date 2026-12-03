@@ -22,9 +22,10 @@
  *
  * ## 三条刻意的设计
  *
- * ① **不排队，正在念就丢掉新的**。`say` 同时起两个进程会抢音频设备，听起来像结巴；
- *    而"等着一句一句念"在看屏幕这件事上更糟 —— 等它念完，画面早就过去了。
- *    丢掉时发 `skipped`，让展示层知道这句不算数。
+ * ① **一句一句排队，不抢麦克风**。`say` 同时起两个进程会抢音频设备，听起来像结巴；
+ *    所以同一时刻只念一条。正在念时来的新消息排进队列（最多 2 条），念完自动接上；
+ *    再多就丢最旧的并发 `skipped` —— 朗读不能永远追不上现在（2026-12-03）。
+ *    以前是直接丢掉新的，长文念到一半来的消息永远不补。
  *
  * ② **`spoken` 在进程起来的瞬间发，不等念完**。展示层的规矩是"字跟着声音走"，
  *    所以要在出声**之前或同时**上报。等 exit 再报，字会比声音晚一整句。
@@ -63,6 +64,15 @@ export async function attach(api) {
   const cfg = readTtsConfig();
   let current = null;          // 正在念的 child_process
   let alive = true;
+  const pending = [];          // 正在念时又来的：排着，念完接着说
+  const MAX_PENDING = 2;       // 再多丢最旧的
+
+  /** 当前这条念完后，接上排队里的下一条。 */
+  function drain() {
+    if (!alive) { pending.length = 0; return; }
+    const next = pending.shift();
+    if (next) speakOne(next);
+  }
 
   const speakOne = (ev) => {
     const args = [];
@@ -74,13 +84,20 @@ export async function attach(api) {
     try {
       child = spawn('say', args, { stdio: 'ignore' });
     } catch {
+      drain();          // 起不来也要把队列往下推，别把下一条吊死
       return;
     }
     current = child;
     // 进程起来了 = 马上就要出声，此刻上报才对得上展示层的规矩
     try { api.emitSpoken({ text: ev.text, at: ev.at }); } catch { /* 上报失败不影响念 */ }
 
-    const done = () => { if (current === child) current = null; };
+    let finished = false;
+    const done = () => {
+      if (finished) return;      // close / error 可能都来一遍
+      finished = true;
+      if (current === child) current = null;
+      drain();
+    };
     child.on('close', done);
     child.on('error', done);
   };
@@ -90,8 +107,12 @@ export async function attach(api) {
     const text = String(ev.text ?? '').trim();
     if (!text || !alive) return;
     if (current) {
-      // 上一句还没念完：这句直接丢，别让它变成积压的弹幕
-      try { api.emitSpeech({ text, at: ev.at ?? null, state: 'skipped' }); } catch { /* 没人听也无所谓 */ }
+      // 正在念：排着，念完接着说。**别再丢掉** —— 丢了就永远不会补。
+      if (pending.length >= MAX_PENDING) {
+        const old = pending.shift();
+        try { api.emitSpeech({ text: old.text, at: old.at ?? null, state: 'skipped' }); } catch { /* 没人听也无所谓 */ }
+      }
+      pending.push({ text, at: ev.at ?? null });
       return;
     }
     speakOne({ text, at: ev.at ?? null });
@@ -99,6 +120,7 @@ export async function attach(api) {
 
   return () => {
     alive = false;
+    pending.length = 0;
     try { off?.(); } catch { /* 已经退订 */ }
     if (current) {
       try { current.kill('SIGTERM'); } catch { /* 已经没了 */ }

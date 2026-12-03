@@ -26,7 +26,7 @@
 
 import { normalizeSessionId, sessionExists, writeCurrentSession } from './focused-session.js';
 import { writeBoundSession } from './tuning.js';
-import { openWindow, setWindowHidden, windowHidden, windowReport } from './window.js';
+import { openWindow, setWindowHidden, setWindowRaise, windowHidden, windowReport } from './window.js';
 
 /** 开窗路由。Client 半侧（`client.js`）按相对地址拼它。 */
 export const OPEN_PATH = '/dsh-see-now-window/open';
@@ -120,12 +120,19 @@ async function handleOpen(request, response, log) {
     }
     // 已活着的进程保留自己的可见状态，这里再确认一次（python 侧 250ms 内轮询到）。
     if (windowHidden()) setWindowHidden(false, { log });
+    /**
+     * 窗**本来就在、只是被别的窗口压住**时，入口按钮还得把它叫到前面来。
+     * `keepOnTop` 关着的时候它不会自动压住别人，这一步只做一次、**不改开关**；
+     * python 侧看到 `raiseAt` 变化后 `SetWindowPos(HWND_TOP)` 一下。
+     */
+    const raised = setWindowRaise({ log });
     log(`window open (already=${Boolean(opened.already)}, unhidden=${Boolean(before?.changed)}, `
-      + `bound=${boundOk})`);
+      + `bound=${boundOk}, raised=${Boolean(raised?.ok)})`);
     sendJson(response, 200, {
       ok: true,
       already: Boolean(opened.already),
       bound: boundOk,
+      raised: Boolean(raised?.ok),
       session: sid || null,
       window: windowReport(),
     });
