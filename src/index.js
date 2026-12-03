@@ -2993,7 +2993,7 @@ async function registerAll(ctx) {
             ? '总开关：关（用户自己关的；在悬浮窗 →「本插件设置」→「屏幕读取」里打开）\n'
             : '总开关：开\n')
             // 关窗后那一档也放前面：它决定"窗没了之后还听不听"
-            + `关窗后：${{ stop: '收工（默认）', ears: '留耳', rise: '可抬头', ghost: '隐身' }[onWindowCloseMode] ?? '收工（默认）'}\n`
+            + `关窗后：${{ stop: '收工（默认）', ears: '留耳', rise: '留耳·会回来', ghost: '隐身' }[onWindowCloseMode] ?? '收工（默认）'}\n`
             + (s.running
             ? `在看 ${s.source?.kind === 'window' ? `窗口「${s.source.title ?? s.source.hwnd ?? '?'}」` : s.source?.kind}`
               + ` @${s.size?.[0]}×${s.size?.[1]}（${s.quality}，${s.since}s，收到 ${s.frames} 帧，留帧 ${s.stats?.kept ?? 0}，出图 ${s.stats?.sheets ?? 0}）`
