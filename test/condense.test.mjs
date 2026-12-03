@@ -19,6 +19,11 @@ const GREEN_BOX = [
   '要我移过去吗？移完这一处，三个仓就真的干净了。',
 ].join('\n\n');
 
+test('精炼：末尾那句只圈两处关键词，不整句重读', () => {
+  // 整句包在 【…】 里会被念成整句重读（慢一档、高一点、响一点），和正文差太多（2026-12-04）
+  assert.equal(CONDENSE_TAIL, '【详情】请看我发的【原文】。');
+});
+
 test('精炼：留下开头 / 更正 / 建议 / 提问，丢掉证据与代码块', () => {
   const out = condenseForSpeech(GREEN_BOX);
   assert.ok(out, '这条应该值得精炼');

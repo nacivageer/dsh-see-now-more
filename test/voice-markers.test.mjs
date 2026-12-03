@@ -10,7 +10,30 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { prepareSpeech, toSsml } from '../examples/voice-sapi-win.mjs';
+import { speechSegments } from '../examples/voice-edge-tts.mjs';
 import { textForTts } from '../examples/voice-deepseek-tts.mjs';
+
+test('SAPI：一段里两处重读，第二处不许留括号', () => {
+  const p = prepareSpeech('现在只开了【听觉】，会【黑听抬头】');
+  assert.equal(p.text, '现在只开了听觉，会黑听抬头');
+  assert.ok(!p.ssml.includes('【'), '第二处的括号留在 SSML 里会被念出来');
+  const strong = [...p.ssml.matchAll(/volume="loud">([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual(strong, ['听觉', '黑听抬头']);
+});
+
+test('edge：两处重读各占一段 prosody，普通段不带 prosody（第三个 prosody 会被拒）', () => {
+  const segs = speechSegments('现在只开了【听觉】，会【黑听抬头】');
+  assert.deepEqual(segs, [
+    { t: '现在只开了', strong: false },
+    { t: '听觉', strong: true },
+    { t: '，会', strong: false },
+    { t: '黑听抬头', strong: true },
+  ]);
+  // 第三处起按普通念，但标记要剥掉，不能留在正文里
+  const many = speechSegments('【一】二【三】四【五】');
+  assert.deepEqual(many.filter((s) => s.strong).map((s) => s.t), ['一', '三']);
+  assert.equal(many.map((s) => s.t).join(''), '一二三四五');
+});
 
 test('SAPI：〔…〕 与 【…】 都是重读段，且单独出现就触发 SSML', () => {
   for (const marker of ['〔顺〕', '【顺】']) {
