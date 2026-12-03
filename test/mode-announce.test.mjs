@@ -38,7 +38,18 @@ test('朗读范围：只有「关」不念，其余三档都念', () => {
 test('index.js：切档处真的接上了（源码守卫，别只写模块不接线）', () => {
   const src = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   const body = src.slice(src.indexOf('const applyModeLive'), src.indexOf('let lastModeAt'));
-  assert.match(body, /runner\.setMode\(m\);\s*announceMode\(m\)/,
+  assert.match(body, /runner\.setMode\(m\);\s*void announceMode\(m\)/,
     '设置卡切档没有在钉住模式的同时播报');
   assert.ok(src.includes("announceMode('audio')"), 'listen 切到仅听没有播报');
+});
+
+test('index.js：播报前会按 voice.json 重挂声音（源码守卫）', () => {
+  // 2026-12-04 实报：把声音从 edge 换成 SAPI 后切档，播报还是旧嗓子 —— 因为重挂只发生在
+  // "下一次工具调用"，而切档是从 modeWatcher 进来的。这条钉住"念之前自己先 ensure"。
+  const src = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const start = src.indexOf('const announceMode');
+  assert.ok(start > 0, 'index.js 里找不到 announceMode');
+  const body = src.slice(start, src.indexOf('const applyModeLive', start));
+  assert.match(body, /await ensureConfiguredVoice/, '播报前没有重挂声音');
+  assert.match(body, /emitSpeech\(/, 'announceMode 没有真的发声');
 });
