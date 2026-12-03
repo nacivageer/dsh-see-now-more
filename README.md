@@ -132,6 +132,21 @@ node scripts/install-dev.mjs      # 复制进本机 DSH 的 desktop profile
 - `install-dev` 是**复制**不是软链（Node 解析裸包名要走真实路径，软链找不到宿主的
   `@deepseek-ai/dsh-tools`）。所以**克隆目录不能删**。
 
+### 开窗会建一个计划任务
+
+窗**不挂在 DSH 的进程树里** —— DSH 重启才收不掉它。代价是开窗要借一个计划任务：固定名
+`DSH See Window`、`/rl HIGHEST`，动作就是
+
+```
+pythonw "…\examples\floating-chat\window.py" --env-file "…\.dsh\see-now\wl.json"
+```
+
+- 每次开窗都会重新注册一遍（同名 `/f` 覆盖），**不会越建越多**。
+- `DSH_HOME` / `DSH_VIDEO_CACHE_DIR` 这些环境由 `wl.json` 带进去；**不落地任何 `.cmd` / `.vbs`**。
+- **安全软件可能弹一次**（360 实测报「有风险程序正准备运行」）：点「允许」。选「阻止」的表现是
+  **窗起不来**，插件那边只会说没等到 pid —— 不是安装坏了。
+- 完全不想用计划任务：设 `DSH_SEE_WINDOW_DIRECT=1` 直连 spawn；代价是 DSH 一重启，窗跟着消失。
+
 ffmpeg 不用进 PATH：插件按 `DSH_FFMPEG_PATH` / `FFMPEG_PATH` / `DSH_FFMPEG_DIR` /
 `~/.dsh/tools/ffmpeg/bin` / `~/.dsh/bin` 的顺序自己找（DSH 桌面版装在第四个位置）。
 

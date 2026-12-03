@@ -87,6 +87,9 @@ see_now({ action: "status" })
 node bin/see-window.mjs
 ```
 
+- 开窗会注册计划任务 `DSH See Window`（把窗起在 DSH 的 Job 外面）。**安全软件可能弹一次**
+  「有风险程序正准备运行」——让用户点「允许」；被「阻止」的表现是窗起不来，别当成安装失败。
+
 ## 6. 可选：价格标签
 
 底栏那枚「高峰期 / 半价期」标签是 `window.py` 自己算的，**不依赖 `dsh-price-period`**
