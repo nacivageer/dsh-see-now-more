@@ -370,6 +370,35 @@ def test_speak_scope_row(tmp):
         root.destroy()
 
 
+def test_speak_scope_paid_voice(tmp):
+    """付费音色（DeepSeek）下「精炼」不再置灰（2026-12-04）。
+
+    以前 full = 念全文，DeepSeek 按字符计费，所以这一档带 disabled + 右端「需免费声音」；
+    现在 full = 精炼（挑着念），放开。要坏得出来的两种：又把 disabled 加回来；或行还画着
+    那句提示（提示和长档名会挤在一起）。
+    """
+    (tmp / 'voice.json').write_text(
+        json.dumps({'adapter': str(ROOT / 'examples' / 'voice-deepseek-tts.mjs')}),
+        encoding='utf-8')
+    root, c, w, st, _calls = paint(tmp, None)
+    try:
+        w._scope_menu = True
+        w.__class__._settings_paint(w)
+        rows = [r for r in st['rows'] if r.get('kind') == 'scopeopt']
+        full = [r for r in rows if r.get('value') == 'full']
+        assert len(full) == 1, '展开列表里没有 full 档: %r' % (rows,)
+        assert not full[0].get('disabled'), '付费音色下「精炼」又置灰了'
+        notes = [c.itemcget(i, 'text') for i in c.find_all()
+                 if c.type(i) == 'text' and 'scopenote_full' in c.gettags(i)]
+        assert not notes, '还在画「需免费声音」：%r' % (notes,)
+    finally:
+        root.destroy()
+        try:
+            (tmp / 'voice.json').unlink()
+        except OSError:
+            pass
+
+
 def test_mode_announce_hint(tmp):
     """「点击选项即可变更当前感官模式」下面要有"切档会语音提示"那句（2026-12-04）。
 
@@ -542,6 +571,7 @@ def main():
             test_write_retry(tmp)
             test_pointer_row(tmp)
             test_speak_scope_row(tmp)
+            test_speak_scope_paid_voice(tmp)
             test_mode_announce_hint(tmp)
             test_round_corners_source()
             test_header_style_source()

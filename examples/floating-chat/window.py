@@ -9775,8 +9775,7 @@ class LiveGlass:
                       "open": bool(getattr(self, "_scope_menu", False)), "h": 56})
         if getattr(self, "_scope_menu", False):
             for _val, _label in self.SPEAK_OPTIONS:
-                right.append({"kind": "scopeopt", "value": _val, "label": _label,
-                              "disabled": _val == "full" and _vmode == "deepseek", "h": 44})
+                right.append({"kind": "scopeopt", "value": _val, "label": _label, "h": 44})
         right.append({"kind": "sep", "h": 8})
         # 「检查当前选项是否生效」：点了给宿主一个时间戳，结果由宿主落成居中气泡
         right.append({"kind": "header", "text": "维护", "h": 40})
@@ -9921,9 +9920,8 @@ class LiveGlass:
                               text=("▴" if r.get("open") else "▾"), anchor="e",
                               fill="#8fa0b6", font=f10, tags=("scoperow",))
             elif kind == "scopeopt":
-                dis = bool(r.get("disabled"))
-                sel = r["value"] == _scope and not dis
                 v = r["value"]
+                sel = r["value"] == _scope
                 c.create_rectangle(16, y0 + 2, cw - 16, y1 - 2,
                                    fill=("#16202c" if sel else ""), outline="",
                                    tags=(f"scopeband_{v}",))
@@ -9931,15 +9929,11 @@ class LiveGlass:
                                    fill=("#8fd3ff" if sel else ""), outline="",
                                    tags=(f"scopebar_{v}",))
                 c.create_text(36, (y0 + y1) // 2, text=r["label"], anchor="w",
-                              fill=("#5a6675" if dis else ("#8fd3ff" if sel else "#b9c6d6")),
+                              fill=("#8fd3ff" if sel else "#b9c6d6"),
                               font=(f11b if sel else f11), tags=(f"scopelabel_{v}",))
-                if dis:
-                    c.create_text(cw - 30, (y0 + y1) // 2, text="需免费声音", anchor="e",
-                                  fill="#5a6675", font=f10, tags=(f"scopenote_{v}",))
-                else:
-                    c.create_text(cw - 30, (y0 + y1) // 2, text=("✓" if sel else ""),
-                                  anchor="e", fill="#8fd3ff", font=f11b,
-                                  tags=(f"scopecheck_{v}",))
+                c.create_text(cw - 30, (y0 + y1) // 2, text=("✓" if sel else ""),
+                              anchor="e", fill="#8fd3ff", font=f11b,
+                              tags=(f"scopecheck_{v}",))
             elif kind == "voiceopt":
                 sel = r["value"] == _vmode
                 v = r["value"]
@@ -10168,11 +10162,6 @@ class LiveGlass:
         cur, _ = self._voice_mode()
         if value != cur:
             self._voice_apply(value)
-        # 防呆：切到付费音色时，「精炼」自动落成「陪看即时反应」（2026-11-20 用户要求）
-        if value == "deepseek":
-            data = self._settings_read()
-            if str(data.get("speakScope") or "off") == "full":
-                self._settings_write("speakScope", "reaction")
         self._voice_menu = False
         self._settings_rebuild()
 
