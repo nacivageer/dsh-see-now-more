@@ -184,7 +184,8 @@ export function seeNowToolSpec() {
         enum: ['both', 'vision', 'audio'],
         description: '三档感官：`both` 视听都开 / `vision` 只看（画面、不起耳朵）/ `audio` 只听'
           + '（= `action:"listen"`，不返回图）。`both` / `vision` 写回 `~/.dsh/see-now.json` 的 `mode`，'
-          + '重开 DSH 沿用；`audio` 一次性。不传 = 保持当前档。',
+          + '重开 DSH 沿用；`audio` 一次性。不传 = 保持当前档。'
+          + '切档时会按朗读范围播报一句当前模式（`speakScope` 为 `off` 时不念）。',
       },
       audio: {
         type: 'boolean',

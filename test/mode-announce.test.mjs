@@ -1,0 +1,44 @@
+/**
+ * mode-announce.test.mjs — 切感官模式时那句播报（2026-12-04）。
+ *
+ * 两个判断分开测：**哪一档念什么**、**什么朗读范围才念**。文案是给耳朵听的固定回执，
+ * 改一个字就是改行为，所以这里逐字钉住；最后再守一次接线（模块写了没人调 = 白做）。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { MODE_ANNOUNCE, modeAnnounceText, shouldAnnounceMode } from '../src/mode-announce.js';
+
+const ROOT = join(import.meta.dirname, '..');
+
+test('四档各一句，逐字对得上', () => {
+  assert.deepEqual({ ...MODE_ANNOUNCE }, {
+    both: '【现在是视听都开着】',
+    vision: '【现在只开了视觉】',
+    audio: '【现在只开了听觉，会黑听抬头】',
+    none: '【现在全部感官关闭了】',
+  });
+});
+
+test('不认识的档位不念：空串，不会念出「undefined」', () => {
+  assert.equal(modeAnnounceText('off'), '', 'off 不是一档模式，没有播报词');
+  assert.equal(modeAnnounceText(undefined), '');
+  assert.equal(modeAnnounceText('loud'), '');
+});
+
+test('朗读范围：只有「关」不念，其余三档都念', () => {
+  assert.equal(shouldAnnounceMode('off'), false);
+  assert.equal(shouldAnnounceMode(undefined), false);
+  for (const scope of ['notify', 'reaction', 'full']) {
+    assert.equal(shouldAnnounceMode(scope), true, `${scope} 应该播报`);
+  }
+});
+
+test('index.js：切档处真的接上了（源码守卫，别只写模块不接线）', () => {
+  const src = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const body = src.slice(src.indexOf('const applyModeLive'), src.indexOf('let lastModeAt'));
+  assert.match(body, /runner\.setMode\(m\);\s*announceMode\(m\)/,
+    '设置卡切档没有在钉住模式的同时播报');
+  assert.ok(src.includes("announceMode('audio')"), 'listen 切到仅听没有播报');
+});

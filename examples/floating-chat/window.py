@@ -9717,6 +9717,11 @@ class LiveGlass:
             mode_now = "both"
         # 左栏「看」：感官模式 / 预设 / 声音 / 朗读 / 节奏与画质
         left = [{"kind": "header", "text": "点击选项即可变更当前感官模式", "h": 40}]
+        # 标题下面那句：切档会用声音报一遍当前模式（2026-12-04 要求）。
+        # **一句断成两行**：卡片是自绘 Canvas，提示行不折行、不省略，这一句排成单行
+        # 要 720px，而栏内可用宽度只有 414px —— 断在「每次 / 感官模式」之间。
+        left.append({"kind": "hint", "text": "（若朗读范围不是【关】的状态，每次", "h": 24})
+        left.append({"kind": "hint", "text": "感官模式变更后都会语音提示当前模式。）", "h": 24})
         for val, label in self.MODE_OPTIONS:
             left.append({"kind": "mode", "value": val, "label": label, "h": 48})
         # 这句只约束下面三项（模式是即时生效的，见标题行）—— 2026-11-19 用户要求
