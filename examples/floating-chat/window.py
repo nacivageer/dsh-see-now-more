@@ -9509,7 +9509,7 @@ class LiveGlass:
          {True: "模型能看屏幕（watch / peek / region）",
           False: "关掉后一律拒绝；模型自己打不开，只有这里能开"}),
         ("onWindowClose", "关窗后", ("stop", "ears", "rise", "ghost"),
-         {"stop": "收工", "ears": "留耳", "rise": "可抬头", "ghost": "隐身"}, "stop",
+         {"stop": "收工", "ears": "留耳", "rise": "留耳·会回来", "ghost": "隐身"}, "stop",
          {"stop": "停画面、停听觉；之后不会自己开窗",
           "ears": "停画面、保留听觉；有料时只在会话里说，不开窗",
           "rise": "停画面、保留听觉；有料时自己重开窗并说明",
