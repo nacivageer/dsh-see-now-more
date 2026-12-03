@@ -327,7 +327,7 @@ Local Storage。点确定才改绑；而从 **GUI 标题栏左上角点「see-no
 ## 声音（它说给你听）
 
 核心**不内置任何 TTS 引擎**，只 dynamic import 一个你指定的模块。配好之后，
-`say` 会进悬浮窗**并且被念出来**；普通回复永远只有字。
+`say` 会进悬浮窗**并且被念出来**；普通回复默认只有字（想让回复也念，见下面的「朗读范围」）。
 
 ```json
 // ~/.dsh/voice.json
@@ -416,7 +416,7 @@ DSH 的进程树里 —— 杀完旧进程、新进程还没起来的那几秒�
 - 宿主活着时，按**当前声音档**把这句话预渲染成 `~/.dsh/see-now/restart-bye.wav`；
   窗在杀完旧进程后用 `winsound` 播（自己的进程，不依赖 DSH 活着），音色跟当前档一致。
 - 缓存指纹 = 适配器路径 + `tts.json` 内容 + `options` + 台词；改音色 / 换适配器 / 改台词后，
-  **下一次回复朗读前**会重渲染。渲染失败（断网、缺 key）就不播，重启照常。
+  宿主**最迟 2 秒**（或下一次 `see_now` 调用时）重渲染。渲染失败（断网、缺 key）就不播，重启照常。
 - 台词是 `see-now.json` 的 `restartBye`；`null` / 空串 = 关掉播报。
 - 适配器新增可选能力 `render(text, {out})`：内置三个都实现了（edge 合成后转 PCM wav、
   SAPI 直接 `SetOutputToWaveFile`、DeepSeek 调一次接口转 PCM）。外部适配器不实现这一项时，
@@ -694,7 +694,8 @@ OCR（Windows 自带识别器，不联网、不下载模型），认出的字随
   "showPriceChip": true,
   "collapsedBubble": true,
   "keepOnTop": true,
-  "speakScope": "off"
+  "speakScope": "off",
+  "restartBye": "Uh hum，我等 dsh 重启好了再说"
 }
 ```
 
@@ -713,7 +714,7 @@ OCR（Windows 自带识别器，不联网、不下载模型），认出的字随
 | `settingsCardOffset` | 无 | **窗口自己写**，不用手填：设置卡上次拖到哪儿，记的是**相对悬浮窗左上角的偏移** `[dx, dy]`（不是屏幕绝对坐标）—— 关掉再开还摆在那儿，悬浮窗挪到别的显示器时卡跟着保持同一个相对位置；删掉这一项就回到默认位置（跟着主窗、中间偏上）。读出时按当次卡片尺寸再夹一遍，换分辨率也不会跑到屏幕外 |
 | `speakScope` | `off` | 哪些回复会被念出来：`off` / `notify` / `reaction` / `full`（显示名「精炼」），语义同上一节「朗读范围」；设置页改的就是这一项 |
 | `speakCondenseAt` | 240 | 「精炼」门槛（字）：正文短于它不精炼，照念原文；`0` = 所有消息都过一遍。**热读**，改完下一句生效 |
-| `restartBye` | 「Uh hum，我等 dsh 重启好了再说」 | 重启 DSH 时窗播的那句：宿主活着时按当前声音档预渲染到 `see-now/restart-bye.wav`，窗在杀完旧进程后播（不依赖 DSH 活着）。`null` / `false` / 空串 = 关掉。改台词或音色后，下一次回复朗读前重渲染 |
+| `restartBye` | 「Uh hum，我等 dsh 重启好了再说」 | 重启 DSH 时窗播的那句：宿主活着时按当前声音档预渲染到 `see-now/restart-bye.wav`，窗在杀完旧进程后播（不依赖 DSH 活着）。`null` / `false` / 空串 = 关掉。改台词或音色后，宿主 **2 秒内**自动重渲染（切完档立刻重启，窗会等它跟上） |
 | `mirror` | 都开 | 浮窗镜像主窗用户消息：`{"users": false}` 一键关掉实时 + 回填，`{"backfill": false}` 只停启动 / 换绑时的回填。改完下一拍生效 |
 | `text` | 见下一节 | 读字幕：`{"enabled": true, "fps": 1}`。设置页的「读字幕模式」预设把它改成 `fps: 2`，「关读字幕」写成 `enabled: false`；`region` 是框好的字幕行（主屏像素 + 取框时的屏幕尺寸），不写就按底部条带 |
 
