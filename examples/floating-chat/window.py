@@ -33,6 +33,40 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
+
+def _apply_launch_env(argv=None) -> None:
+    """任务计划直接起 pythonw 时，`DSH_*` 由 `--env-file` 带进来。
+
+    为什么不再写 `.cmd`（2026-12-04 实测）：`%TEMP%` 里的批处理 + 计划任务 + 最高权限，
+    是安全软件眼里的典型特征 —— 360 报「有风险程序正准备运行」并默认阻止，窗直接起不来。
+    现在任务动作就是 `pythonw window.py --env-file …`，环境走一份 JSON。
+
+    必须在 `_init_log()` 与模块级 `cache_dir()` **之前**跑 —— 它们都读 `os.environ`。
+    没带这个参数就什么都不做（手动直接跑 window.py 时就是这条路）。
+    """
+    import json as _json
+    import sys as _sys
+    args = list(_sys.argv[1:] if argv is None else argv)
+    path = None
+    for i, a in enumerate(args):
+        if a == "--env-file" and i + 1 < len(args):
+            path = args[i + 1]
+        elif a.startswith("--env-file="):
+            path = a.split("=", 1)[1]
+    if not path:
+        return
+    try:
+        data = _json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if isinstance(k, str) and k.startswith("DSH_") and isinstance(v, str):
+                os.environ[k] = v
+
+
+_apply_launch_env()
+
 # 必须在 import tkinter / 创建任何窗口之前声明 per-monitor v2 DPI 感知。
 _u = ctypes.windll.user32
 try:
@@ -445,10 +479,10 @@ def cache_dir() -> Path:
     d = os.environ.get("DSH_VIDEO_CACHE_DIR")
     if d:
         return Path(d)
-    local = os.environ.get("LOCALAPPDATA")
-    if os.name == "nt" and local:
-        return Path(local) / "dsh-video-storyboard" / "cache"
-    return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "dsh-video-storyboard"
+    # 没给环境变量时的兜底：和插件那边的 chatDir() 对齐（`<DSH_HOME or ~/.dsh>/see-now`）。
+    # 只在命令行超过 schtasks 上限、插件回退成不带 --env-file 时才走到这里。
+    home = Path(os.environ.get("DSH_HOME") or os.path.expanduser("~/.dsh"))
+    return home / "see-now"
 
 
 CHAT_FILE = cache_dir() / "chat.jsonl"

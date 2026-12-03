@@ -473,62 +473,43 @@ const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** 计划任务名：固定名 + `/f` 覆盖，不会越建越多。 */
 export const WINDOW_TASK_NAME = 'DSH See Window';
 
-/** 起窗用的 .cmd 路径（固定名，覆盖写；`.vbs` 按 `%TEMP%` 找它）。 */
-const launcherCmdPath = () => join(tmpdir(), 'dsh-see-window-launch.cmd');
+/**
+ * 起窗时把 `DSH_*` 交给 `window.py` 的文件（**数据文件，不是可执行物**）。
+ *
+ * 放在缓存目录里、名字短：`schtasks /tr` 只有 261 个字符（实测超了直接报
+ * "cannot be more than 261 character(s)"），而 pythonw 与 window.py 的绝对路径
+ * 已经占掉大半。
+ */
+const launchEnvPath = () => join(chatDir(), 'wl.json');
 
-/** 计划任务的**动作**：`wscript.exe` 跑它 —— GUI host，没有控制台。 */
-const launcherVbsPath = () => join(tmpdir(), 'dsh-see-window-launch.vbs');
+/** `schtasks /tr` 的硬上限。 */
+export const SCHTASKS_TR_MAX = 261;
 
 /**
- * 生成起窗用的 `.cmd`：set `DSH_*` 环境 + 起 pythonw + 日志。
+ * 任务动作的命令行（纯函数，给单测）。
  *
- * **只能是 ASCII**（A21：cmd 按 OEM 代码页读文件，非 ASCII 会解析崩）；路径或环境值里
- * 出现过不了 ASCII / 引号 / `%` 的字符就返回 `null`，调用方退回直连 spawn。
- *
- * @returns {string|null}
+ * **不再落地 `.cmd` / `.vbs`**（2026-12-04）：临时目录里的批处理 + 计划任务 + 最高权限，
+ * 是安全软件眼里的典型特征 —— 360 实测报「有风险程序正准备运行」并默认阻止，窗直接起不来。
+ * 现在动作就是 `pythonw window.py`，环境用 `--env-file` 传一份 JSON 进去。
  */
-export function buildLauncherCmd({ python, script, env, logFile }) {
-  const keys = Object.keys(env ?? {})
-    .filter((k) => k === 'DSH_VIDEO_CACHE_DIR' || k.startsWith('DSH_'))
-    .sort();
-  const lines = ['@echo off'];
-  for (const k of keys) {
-    const v = String(env[k] ?? '');
-    // `.cmd` 里 `"` 和 `%` 都会变味；真碰到就退回直连（极罕见）
-    if (/["%]/.test(v)) return null;
-    lines.push(`set "${k}=${v}"`);
+export function launchCommand({ python, script, envFile }) {
+  const base = `"${python}" "${script}"`;
+  return envFile ? `${base} --env-file "${envFile}"` : base;
+}
+
+/** 交给 `window.py` 的环境：只搬 `DSH_*`（窗口只认这些）。 */
+export function launchEnv(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env ?? {})) {
+    if (typeof v === 'string' && (k === 'DSH_VIDEO_CACHE_DIR' || k.startsWith('DSH_'))) out[k] = v;
   }
-  lines.push(`"${python}" "${script}" >> "${logFile}" 2>&1`);
-  const cmd = `${lines.join('\r\n')}\r\n`;
-  if (/[^\x00-\x7F]/.test(cmd)) return null;
-  return cmd;
+  return out;
 }
 
-/**
- * 包 `.cmd` 的一层 `.vbs`：**计划任务的动作是它**，不是 `.cmd`。
- *
- * 为什么非要多这一层（2026-12-04 实测）：动作若是批处理，任务计划会用
- * `cmd.exe /c "…launch.cmd"` 起它（父进程是 `svchost -s Schedule`），那个控制台**看得见**
- * —— 每次开窗闪一下黑窗就是这么来的。`wscript.exe` 是 GUI host，由它 `Run(..., 0, False)`
- * 再起 `cmd /c`，控制台就在 `SW_HIDE` 下建出来，不闪。
- *
- * 内容固定（路径走 `%TEMP%` 展开），不用拼任何用户路径，也就没有转义问题。
- */
-export function buildLauncherVbs() {
-  return [
-    'Option Explicit',
-    'Dim sh, cmd',
-    'Set sh = CreateObject("WScript.Shell")',
-    'cmd = sh.ExpandEnvironmentStrings("%TEMP%\\dsh-see-window-launch.cmd")',
-    'sh.Run "cmd /c " & Chr(34) & cmd & Chr(34), 0, False',
-    '',
-  ].join('\r\n');
-}
-
-/** `schtasks` 的参数（纯函数，给单测）：建一次、跑一次。动作是 `wscript.exe <vbs>`。 */
-export function taskArgs(name, vbsPath) {
+/** `schtasks` 的参数（纯函数，给单测）：建一次、跑一次。 */
+export function taskArgs(name, command) {
   return {
-    create: ['/create', '/tn', name, '/tr', `wscript.exe "${vbsPath}"`, '/sc', 'once', '/st', '00:00', '/rl', 'HIGHEST', '/f'],
+    create: ['/create', '/tn', name, '/tr', command, '/sc', 'once', '/st', '00:00', '/rl', 'HIGHEST', '/f'],
     run: ['/run', '/tn', name],
   };
 }
@@ -546,20 +527,30 @@ export function taskArgs(name, vbsPath) {
  * 计划任务（`/rl HIGHEST`，当前用户）跑在服务进程里：不在 Electron 的 Job 里、在用户会话
  * 里（看得见窗）、拿得到 High。探活拿不到子进程句柄，改成等 `window.py` 自己写的 pid 文件。
  *
- * 动作是 `.vbs` 而不是 `.cmd`（2026-12-04 实测：任务起的 `cmd.exe` 带一个看得见的控制台，
- * 每次开窗闪一下黑窗）—— 由 `wscript.exe` 把 `.cmd` 藏起来跑，见 `buildLauncherVbs`。
+ * 动作**直接是 pythonw**（2026-12-04 第三次实测）：临时目录里的 `.cmd`（以及后来包的
+ * `.vbs`）都会被安全软件盯上 —— 360 报「有风险程序正准备运行」并默认阻止，窗就起不来。
+ * 现在只留一条：`pythonw window.py --env-file <缓存目录>\wl.json`。
  */
 async function spawnViaTask({ python, script, env, settleMs = 700, log = () => {} }) {
-  const cmdPath = launcherCmdPath();
-  const cmd = buildLauncherCmd({ python, script, env, logFile: logPath() });
-  if (!cmd) return false;
-  try { writeFileSync(cmdPath, cmd, 'ascii'); } catch { return false; }
-  // 任务动作是这层 vbs（`.cmd` 只负责 set 环境 + 起 pythonw）；两个文件都写好才建任务
-  const vbsPath = launcherVbsPath();
-  try { writeFileSync(vbsPath, buildLauncherVbs(), 'ascii'); } catch { return false; }
+  const envFile = launchEnvPath();
+  let command = launchCommand({ python, script, envFile });
+  let useEnvFile = true;
+  if (command.length > SCHTASKS_TR_MAX) {
+    // 超了 schtasks 的硬上限：退成不带参数（window.py 自己按 ~/.dsh 推默认目录）
+    command = launchCommand({ python, script });
+    useEnvFile = false;
+    log(`[window] 命令行 ${command.length} 字符超过 schtasks 上限 ${SCHTASKS_TR_MAX}，`
+      + '改成不带 --env-file（窗口按默认目录找缓存）');
+  }
+  if (useEnvFile) {
+    try {
+      mkdirSync(dirname(envFile), { recursive: true });
+      writeFileSync(envFile, JSON.stringify(launchEnv(env)), 'utf8');
+    } catch { return false; }
+  }
   // 旧 pid 先清掉：新窗启动时会自己写一份，轮询别读到死进程
   try { unlinkSync(pidPath()); } catch { /* 本来就没有 */ }
-  const { create, run } = taskArgs(WINDOW_TASK_NAME, vbsPath);
+  const { create, run } = taskArgs(WINDOW_TASK_NAME, command);
   const c = spawnSync('schtasks.exe', create, { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
   if (c?.status !== 0) {
     log(`[window] 建计划任务失败：${String(c?.stderr || c?.stdout || '').trim()}`);
