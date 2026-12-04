@@ -556,8 +556,11 @@ def perform_restart(
     }
     if queued_at:
         intent["queuedAt"] = queued_at
-    if prev.get("session"):
-        intent["session"] = str(prev["session"])
+        # **只有排队那次才继承发起会话**（2026-12-04）：窗自己点的重启没有发起者
+        # （by=window），无条件继承上一份（可能早就 done）的 session，会把回执投给
+        # 一个根本没排过重启的会话。
+        if prev.get("session"):
+            intent["session"] = str(prev["session"])
     write_json(see / RESTART_FILE, intent)
 
     # 1) 等空闲：正在跑的回合会被这一刀掐断。
@@ -666,7 +669,7 @@ def perform_restart(
         return {"ok": False, "phase": "failed", "reason": "host-not-back", "plan": p, "errorTail": tail}
 
     text = (f"DSH 已拉起：宿主 {host_pid if host_pid else '?'} → {rec.get('hostPid')}，"
-            f"版本 {rec.get('version')}（回执由插件写进窗里）")
+            f"版本 {rec.get('version')}")
     say(text)
     return {"ok": True, "phase": "waiting-receipt", "text": text, "plan": p, "host": rec,
             "elapsedMs": now_ms() - started}

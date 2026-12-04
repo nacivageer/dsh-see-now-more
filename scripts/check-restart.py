@@ -275,7 +275,26 @@ def main() -> int:
         check("会话排队：执行时沿用 by=agent", intent.get("by") == "agent", str(intent.get("by")))
         check("会话排队：queuedAt 留着（回执能说清排了多久）", intent.get("queuedAt") == queued_at,
               str(intent.get("queuedAt")))
+        check("会话排队：发起会话带进回执", intent.get("session") == "s-x",
+              str(intent.get("session")))
         check("会话排队：这一轮仍然真的重启了", res.get("ok") is True, str(res.get("reason")))
+        cleanup(tmp)
+
+        # --- 7.5：窗自己点的重启：不继承上一份 done 的会话 --------------------
+        for f in ("host.json", "restart.json", "survivor.pid"):
+            (tmp / f).unlink(missing_ok=True)
+        app = start_fake(tmp, "75")
+        hr.write_json(tmp / "restart.json", {
+            "v": 1, "at": 1, "by": "agent", "phase": "done", "session": "s-old",
+        })
+        res = hr.perform_restart(see=tmp, spawn_cmd=[PY, "-c", FAKE_APP, str(tmp), "76", FAKE_HOST],
+                                 wait_idle=False, kill_timeout=4, back_timeout=20,
+                                 log=lambda _m: None, notify=lambda _t: None)
+        intent = hr.read_json(tmp / "restart.json") or {}
+        check("窗发起：不继承上一份 done 的会话", "session" not in intent,
+              str(intent.get("session")))
+        check("窗发起：by 是 window", intent.get("by") == "window", str(intent.get("by")))
+        check("窗发起：这一轮仍然真的重启了", res.get("ok") is True, str(res.get("reason")))
         cleanup(tmp)
 
         # --- 8：重启告别的开关与缓存判据（纯函数，不碰进程）-------------------
