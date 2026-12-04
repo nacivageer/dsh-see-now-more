@@ -10,18 +10,27 @@ test('adapterName 是 breeze-cli', () => {
 });
 
 test('textForTts 剥掉 DSH 的语音标记，和 deepseek 适配器同一套规则', () => {
-  assert.equal(textForTts('【急】快走'), '快走');
-  assert.equal(textForTts('【柔】慢一点'), '慢一点');
-  assert.equal(textForTts('他说〔重读〕这句'), '他说重读这句');
-  assert.equal(textForTts('先停一下‖再往下'), '先停一下，再往下');
-  assert.equal(textForTts('拖长~的尾音'), '拖长的尾音');
-  assert.equal(textForTts('**加粗**只排版'), '加粗只排版');
+  assert.equal(textForTts('【急】快走'), '快走。');
+  assert.equal(textForTts('【柔】慢一点'), '慢一点。');
+  assert.equal(textForTts('他说〔重读〕这句'), '他说重读这句。');
+  assert.equal(textForTts('先停一下‖再往下'), '先停一下，再往下。');
+  assert.equal(textForTts('拖长~的尾音'), '拖长的尾音。');
+  assert.equal(textForTts('**加粗**只排版'), '加粗只排版。');
   assert.equal(textForTts(''), '');
   assert.equal(textForTts(null), '');
 });
 
+test('textForTts 给没有终止标点的句子补句号，已有的不重复加', () => {
+  assert.equal(textForTts('过来看看新消息'), '过来看看新消息。');
+  assert.equal(textForTts('过来看看新消息。'), '过来看看新消息。');
+  assert.equal(textForTts('你看一眼？'), '你看一眼？');
+  assert.equal(textForTts('好！'), '好！');
+  assert.equal(textForTts('wait'), 'wait。');
+  assert.equal(textForTts('wait.'), 'wait.');
+});
+
 test('textForTts 不动正文里的方括号内容（只去掉括号本身）', () => {
-  assert.equal(textForTts('看【原文】吧'), '看原文吧');
+  assert.equal(textForTts('看【原文】吧'), '看原文吧。');
 });
 
 test('announce 的 origin 直接指定档位，别的不受影响', async () => {

@@ -93,14 +93,20 @@ function defaultBinary(env = process.env) {
  *
  * DSH 的语音标记（`【急】` `〔…〕` `‖` `~` `**…**`）是给说话的**表演提示**，念出来就是噪音；
  * 和 `voice-deepseek-tts.mjs` 同一条规则 —— 两个适配器对同一句话应该念出同一段正文。
+ *
+ * **末尾没有句读就补一个「。」**（2026-12-04 实测）：没有终止标点时，模型念完最后一个音
+ * 就停，尾音是硬断的（`又来了` 3.26 s / 结尾仍有 25% 能量）；补上句号后同一句 3.02 s、
+ * 结尾衰减到 9%、多出 100 ms 收尾。听感差别就是「尾音残缺」与「说完了」。
  */
 export function textForTts(text) {
-  return String(text ?? '')
+  const body = String(text ?? '')
     .replace(/^【(急|柔)】/, '')
     .replace(/[〔【]([^〕】]*)[〕】]/g, '$1')
     .replace(/‖/g, '，')
     .replace(/~/g, '')
-    .replace(/\*\*/g, '');
+    .replace(/\*\*/g, '')
+    .trim();
+  return !body || /[。！？…!?.]$/.test(body) ? body : `${body}。`;
 }
 
 /**
