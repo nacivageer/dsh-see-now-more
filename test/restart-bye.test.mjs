@@ -205,7 +205,7 @@ test('restartByeLine：关闭 / 已就绪 / 没生成', async () => {
 
 test('切档跟随：index.js 里有周期检查（定时器 + 工具入口）', () => {
   const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-  assert.match(src, /setInterval\(\(\) => \{ void ensureRestartBye\(/, '缺 30 秒定时器');
+  assert.match(src, /setInterval\(\(\) => \{[\s\S]{0,160}void ensureRestartBye\(/, '缺 30 秒定时器');
   assert.match(src, /重启播报的 wav 也要跟着当前档走[\s\S]{0,200}void ensureRestartBye\(/, '工具入口没顺手刷');
 });
 

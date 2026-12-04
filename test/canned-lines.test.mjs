@@ -11,8 +11,8 @@ import { readFileSync } from 'node:fs';
 import {
   ANNOUNCE, ANNOUNCE_REGISTER, CANNED_LINES, LONG_HINT_LINE, NOTIFY_RECENT_MS, NOTIFY_RECENT_ONLY,
   NOTIFY_VARIANTS, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESTART_BACK_OBSERVER,
-  RESTART_BACK_VARIANTS, RESTART_NOTICE, RESULT_KINDS, announceFor, cannedRegister, createRotator,
-  isCannedLine, notifyLine, registersForCanned,
+  RESTART_BACK_VARIANTS, RESTART_NOTICE, RESTART_NOTICE_VARIANTS, RESTART_OBSERVER_START,
+  RESULT_KINDS, announceFor, cannedRegister, createRotator, isCannedLine, notifyLine, registersForCanned,
 } from '../src/canned-lines.js';
 import { MODE_ANNOUNCE } from '../src/mode-announce.js';
 
@@ -65,23 +65,32 @@ test('四档模式播报一条不少地进了清单', () => {
 
 test('重启前后那几句：逐字对得上，进清单，钉干练档', () => {
   // 文案是用户定的（2026-12-04），改一个字就是改行为，所以逐字钉住
-  assert.equal(RESTART_NOTICE, '稍等，我把dsh重启一下。');
+  assert.deepEqual([...RESTART_NOTICE_VARIANTS], [
+    '稍等，我把dsh重启一下。',
+    '我在排队等着重启了。',
+    '窗里已经排上了重启的队。',
+  ]);
+  assert.equal(RESTART_NOTICE, RESTART_NOTICE_VARIANTS[0], '旧名要指回第一句');
   assert.deepEqual([...RESTART_BACK_VARIANTS], ['我回来了。', '看来重启成功了。', '好了，我继续。']);
-  for (const line of [RESTART_NOTICE, ...RESTART_BACK_VARIANTS]) {
+  for (const line of [...RESTART_NOTICE_VARIANTS, ...RESTART_BACK_VARIANTS, RESTART_OBSERVER_START]) {
     assert.ok(CANNED_LINES.includes(line), `清单里缺「${line}」—— 预渲染不会覆盖它`);
     assert.equal(cannedRegister(line), 'short', `「${line}」该钉干练档`);
     assert.deepEqual(registersForCanned(line), ['short']);
   }
 });
 
-test('窗按钮回来那句是中性句，不进轮换池，也钉干练档', () => {
-  // 没有发起会话 = 没人被叫停，所以不能说「我继续」（2026-12-04 用户指出）
-  assert.equal(RESTART_BACK_OBSERVER, '重启好了。');
-  assert.ok(!RESTART_BACK_VARIANTS.includes(RESTART_BACK_OBSERVER), '中性句不该混进轮换池');
-  assert.ok(!RESTART_BACK_OBSERVER.includes('继续'), '中性句不能声称「继续」');
-  assert.ok(CANNED_LINES.includes(RESTART_BACK_OBSERVER), '清单里缺中性句 —— 预渲染不会覆盖它');
-  assert.equal(cannedRegister(RESTART_BACK_OBSERVER), 'short');
-  assert.deepEqual(registersForCanned(RESTART_BACK_OBSERVER), ['short']);
+test('不是自己发起的那一路：开头一句「嗯？」，回来一句「看来重启成功了。」', () => {
+  // 用户 2026-12-04 定：旁观者不说「我让 dsh 重启了」，也不说「我继续」
+  assert.equal(RESTART_OBSERVER_START, '嗯？DSH在重启？');
+  assert.ok(!RESTART_OBSERVER_START.includes('继续'));
+  assert.ok(CANNED_LINES.includes(RESTART_OBSERVER_START));
+
+  assert.equal(RESTART_BACK_OBSERVER, '看来重启成功了。');
+  assert.ok(RESTART_BACK_VARIANTS.includes(RESTART_BACK_OBSERVER), '旁观回来那句取自轮换里的中性句');
+  assert.ok(!RESTART_BACK_OBSERVER.includes('继续'), '旁观者不能说「继续」');
+  // 别名不重复进清单（重复 = 白花一次合成费）
+  assert.equal(CANNED_LINES.filter((x) => x === RESTART_BACK_OBSERVER).length, 1);
+  assert.equal(CANNED_LINES.filter((x) => x === RESTART_NOTICE).length, 1);
 });
 
 test('预设四档与提醒句：逐字对得上，进清单，钉干练档', () => {

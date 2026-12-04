@@ -13,10 +13,11 @@
  *  - **四档模式播报**：信息性，固定；
  *  - **设置卡预设**（`PRESET_ANNOUNCE`）：改的是视觉循环与读字，界面没有可见变化，所以每次都说；
  *    没在采集时再补一句「预设不会自己开视觉」；
- *  - **重启前后**（`RESTART_NOTICE` / `RESTART_BACK_VARIANTS` / `RESTART_BACK_OBSERVER`）：
- *    排上重启说一句；回来时按「这个会话和重启的关系」分两种 —— 发起者听三句轮换（含
- *    「我继续」），窗按钮那种没有发起者的听中性句。那两个时刻模型正好不在场
- *    （旧宿主已经被杀、新宿主还没跑起来），只能由插件说。
+ *  - **重启前后**（`RESTART_NOTICE_VARIANTS` / `RESTART_BACK_VARIANTS` / `RESTART_OBSERVER_START`）：
+ *    排上重启的三句轮换；回来时按「这个会话和重启的关系」分 —— 发起者听三句轮换（含
+ *    「我继续」），不是自己发起的那一路（窗按钮 / 别的会话排的队）开头一句「嗯？DSH在重启？」、
+ *    回来一句「看来重启成功了。」。那两个时刻模型正好不在场（旧宿主已经被杀、新宿主还没跑起来），
+ *    只能由插件或窗说。
  *
  * 改文案时同步这里，`test/canned-lines.test.mjs` 会拦漂移。
  */
@@ -51,12 +52,20 @@ export const NOTIFY_RECENT_MS = 60_000;
 export const LONG_HINT_LINE = '我发了很【长】的一条消息，你暂停看看吧。';
 
 /**
- * 排上重启时说的那一句（2026-12-04）。
+ * 排上重启时说的那几句（2026-12-04）。
  *
- * 这一刻模型还在回合里，但说完这句、这一轮结束，窗就会动手杀进程 —— 所以这句要短、
- * 要像「我先离开一下」，不能像交代一篇进度。
+ * 这一刻模型还在回合里，但说完这句、这一轮结束，窗就会动手杀进程 —— 所以这几句都要短、
+ * 要像「我先离开一下 / 我在排队」，不能像交代一篇进度。三句轮换，跨重启不连说同一句
+ * （状态落盘，见 `restart-lines.js` 的 `pickRestartNotice`）。
  */
-export const RESTART_NOTICE = '稍等，我把dsh重启一下。';
+export const RESTART_NOTICE_VARIANTS = Object.freeze([
+  '稍等，我把dsh重启一下。',
+  '我在排队等着重启了。',
+  '窗里已经排上了重启的队。',
+]);
+
+/** 兼容旧名：第一句就是原来那句。 */
+export const RESTART_NOTICE = RESTART_NOTICE_VARIANTS[0];
 
 /**
  * 重启回来时说的那一句（2026-12-04）：三句轮换。
@@ -71,6 +80,15 @@ export const RESTART_BACK_VARIANTS = Object.freeze([
 ]);
 
 /**
+ * 不是自己发起的重启（窗按钮 / 别的会话排的队）**开始那一刻**说的那一句（2026-12-04 用户定）。
+ *
+ * 这个会话没有叫停任何人、也没人要它继续 —— 说「我让 dsh 重启了」是冒充发起者，
+ * 说「我继续」更是假的。只这一句，语气是「咦？」：它确实是被别人按下的。
+ * 由窗在杀进程的瞬间播预渲染 wav（`restart-hello.wav`），替代告别句。
+ */
+export const RESTART_OBSERVER_START = '嗯？DSH在重启？';
+
+/**
  * 窗按钮重启回来的那一句（2026-12-04 补）。
  *
  * 窗按钮的重启**没有发起会话**：没人被叫停，也没人接着做 —— 所以只能是中性句，
@@ -78,7 +96,7 @@ export const RESTART_BACK_VARIANTS = Object.freeze([
  * 放进这个场景就是假的（用户 2026-12-04 指出：本以为语音跟着绑定会话走，
  * 但绑定会话并不一定是发起重启的那个）。
  */
-export const RESTART_BACK_OBSERVER = '重启好了。';
+export const RESTART_BACK_OBSERVER = RESTART_BACK_VARIANTS[1];
 
 /**
  * 设置卡那四档预设（2026-12-04）。
@@ -143,13 +161,16 @@ export const RESULT_KINDS = Object.freeze(['done', 'partial', 'failed']);
 export const CANNED_LINES = Object.freeze([
   ...NOTIFY_VARIANTS,
   LONG_HINT_LINE,
-  RESTART_NOTICE,
+  ...RESTART_NOTICE_VARIANTS,
   ...RESTART_BACK_VARIANTS,
-  RESTART_BACK_OBSERVER,
+  RESTART_OBSERVER_START,
   ...Object.values(PRESET_ANNOUNCE),
   PRESET_REMINDER,
   ...Object.values(MODE_ANNOUNCE),
 ]);
+
+/** `RESTART_NOTICE` / `RESTART_BACK_OBSERVER` 是别名，句子已在上面各出现一次。 */
+export const CANNED_ALIASES = Object.freeze([RESTART_NOTICE, RESTART_BACK_OBSERVER]);
 
 /** `action:"announce"` 用：kind → 句子；不认识的 kind 返回 null。 */
 export function announceFor(kind) {
@@ -224,7 +245,7 @@ const MODE_LINES = new Set(Object.values(MODE_ANNOUNCE).map(bare));
 /** 钉干练档的固定句：事实回执（模式播报、预设、重启前后）。 */
 const PINNED_SHORT = new Set([
   ...MODE_LINES,
-  ...[RESTART_NOTICE, ...RESTART_BACK_VARIANTS, RESTART_BACK_OBSERVER].map(bare),
+  ...[...RESTART_NOTICE_VARIANTS, ...RESTART_BACK_VARIANTS, RESTART_OBSERVER_START].map(bare),
   ...[...Object.values(PRESET_ANNOUNCE), PRESET_REMINDER].map(bare),
 ]);
 

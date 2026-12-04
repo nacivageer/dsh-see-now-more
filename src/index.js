@@ -17,11 +17,12 @@ import { createTitleSync } from './titles.js';
 import { createSessionMirror, pushAssistantText } from './mirror.js';
 import { ensureConfiguredVoice, detachAdapters, attachedAdapters, configuredVoiceAdapter, lastVoiceError, lastVoiceErrorSpec } from './voice.js';
 import { ensureRestartBye, restartByeLine } from './restart-bye.js';
+import { ensureRestartHello } from './restart-hello.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
 import { condenseForSpeech } from './condense.js';
 import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
-import { ANNOUNCE_REGISTER, LONG_HINT_LINE, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESULT_KINDS, RESTART_BACK_OBSERVER, RESTART_NOTICE, announceFor, notifyLine } from './canned-lines.js';
-import { isRestartReceiptEvent, pickRestartBack } from './restart-lines.js';
+import { ANNOUNCE_REGISTER, LONG_HINT_LINE, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESULT_KINDS, RESTART_BACK_OBSERVER, announceFor, notifyLine } from './canned-lines.js';
+import { isRestartReceiptEvent, pickRestartBack, pickRestartNotice } from './restart-lines.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
@@ -3054,17 +3055,26 @@ async function registerAll(ctx) {
         const who = String(run?.agent?.id || boundSessionNow() || '') || null;
         const q = queueRestart({ dir: chatDir(), by: 'agent', session: who, version: VERSION });
         /**
-         * 排上之后**替模型说一句**「稍等，我把dsh重启一下。」（2026-12-04，固定句）。
+         * 排上之后**替模型说一句**（2026-12-04，固定句；三句轮换见 `pickRestartNotice`）。
          *
          * 为什么不让模型自己说：这一轮结束窗就动手，模型没有第二次开口的机会；固定句
          * 预渲染过、零成本，也不必让每个会话把这句话各写一遍。只在第一次排上时说 ——
          * 重复排同一件事不该重复念。
+         *
+         * 而且**只在这个会话就是窗里正在看的那个时说**（2026-12-04 用户定）：绑定的是
+         * 别人时，这句话在那个语境里是冒充发起者；那一路由窗在杀进程的瞬间说
+         * 「嗯？DSH在重启？」（`RESTART_OBSERVER_START`）。没绑定时窗跟着最近活动的会话走，
+         * 排队的这一个刚动过，说出来就是对的。
          */
-        if (!q.already) void speakFixedLine(RESTART_NOTICE, 'restart-notice');
+        const bound = boundSessionNow();
+        const speakHere = !bound || bound === who;
+        const noticeLine = !q.already && speakHere ? pickRestartNotice({ dir: chatDir() }) : null;
+        if (noticeLine) void speakFixedLine(noticeLine, 'restart-notice');
         return {
           text: q.already
             ? `已经排着了（相位 ${q.intent.phase}）：不用重复排。重启结束后回执会自己发进这个会话。`
-            : `已排队：这一轮结束后由悬浮窗重启到 v${VERSION}。已用固定句说过「${RESTART_NOTICE}」，`
+            : `已排队：这一轮结束后由悬浮窗重启到 v${VERSION}。`
+              + (noticeLine ? `已用固定句说过「${noticeLine}」，` : '')
               + '回复里不用再重复。重启完成后回执会自己发进这个会话（不用再调 status 要）。',
           meta: { action, queued: true, already: Boolean(q.already), phase: q.intent.phase, at: q.intent.at },
         };
@@ -3216,6 +3226,8 @@ async function registerAll(ctx) {
       else if (!r?.ok) log(`重启播报：没生成（${r?.reason ?? '未知原因'}）`);
       else if (!r?.cached) log(`重启播报：已生成 ${restartByeLine()}`);
     }).catch(() => { /* 声音是可选能力，生成失败不影响任何东西 */ });
+    /** 旁观者那句（「嗯？DSH在重启？」）同样要预渲染成 wav：窗按钮那一路没有发起点可等。 */
+    void ensureRestartHello({ log }).catch(() => { /* 同上 */ });
 
     /**
      * 周期检查重启播报的缓存（2026-12-04 实报：声音档切了，wav 还停在上一档）。
@@ -3225,7 +3237,10 @@ async function registerAll(ctx) {
      * 「切完档 → 过一会儿点重启」这个窗口。切档后如果马上调了 `see_now`，
      * 工具入口那一刀会立刻刷新，不用等满 2 秒。
      */
-    const byeTimer = setInterval(() => { void ensureRestartBye({ log }); }, 2_000);
+    const byeTimer = setInterval(() => {
+      void ensureRestartBye({ log });
+      void ensureRestartHello({ log });
+    }, 2_000);
     if (typeof byeTimer.unref === 'function') byeTimer.unref();
     disposers.push(() => clearInterval(byeTimer));
 
@@ -3252,6 +3267,7 @@ async function registerAll(ctx) {
         log(back.text);
         try { appendNotice(back.text, boundSessionNow() ?? ''); } catch { /* 写不进窗口流不算失败 */ }
         const sid = String(back.intent?.session || '');
+        const boundNow = boundSessionNow();
         if (sid) {
           /**
            * 回执要**自己走进会话**（2026-11-27 指出）：只写进窗和文件的话，模型得靠
@@ -3273,6 +3289,13 @@ async function registerAll(ctx) {
             }
           } catch (e) {
             log(`回执送进会话出错：${e?.message ?? e}`);
+          }
+          /**
+           * 绑定的不是发起会话：它只收到窗里那条告知，没有回执可等 ——
+           * 回来这句就在写回执的**同一刻**念，走旁观者那句（2026-12-04 用户定）。
+           */
+          if (boundNow && boundNow !== sid) {
+            void speakFixedLine(RESTART_BACK_OBSERVER, 'restart-back');
           }
         } else {
           log('窗发起、没有发起会话：只留窗里那条告知，不叫醒模型（叫醒会让它非预期地跑起来）');
