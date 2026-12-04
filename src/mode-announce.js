@@ -14,7 +14,7 @@ export const MODE_ANNOUNCE = Object.freeze({
   vision: '现在只开了【视觉】',
   // 两处重读：SAPI 全支持；edge 一次只认 2 段 prosody，普通文字会按默认语速念
   // （2026-12-04，见 examples/voice-edge-tts.mjs 的 `speechSegments`）。
-  audio: '现在只开了【听觉】，会【黑听抬头】',
+  audio: '现在只开了【听觉】',
   none: '现在全部感官【关闭】了',
 });
 
