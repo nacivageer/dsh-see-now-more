@@ -166,6 +166,34 @@ function readSpeakScope(env = process.env) {
   }
 }
 
+/**
+ * 音量（0–100），缺省 / 坏值按 100。
+ *
+ * 读 `~/.dsh/see-now.json` 的 `volume`，**每句热读**：设置卡拖完松手就写盘，
+ * 下一句即生效，不重挂适配器。放在 see-now.json 而不是 voice.json，是因为它
+ * 属于「怎么说」的当下状态，不是适配器的启动参数；窗播的重启 wav 也读同一份。
+ */
+export function normalizeVolume(raw) {
+  if (raw === undefined || raw === null || raw === '') return 100;
+  const v = Number(raw);
+  return Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 100;
+}
+
+export function readVolume(env = process.env) {
+  try {
+    const cfg = JSON.parse(readFileSync(join(homeDir(env), 'see-now.json'), 'utf8'));
+    return normalizeVolume(cfg?.volume);
+  } catch {
+    return 100;
+  }
+}
+
+/** ffplay 参数：`-volume` 只认 0–100，且必须放在输入文件之前。 */
+export function ffplayArgs(file, volume) {
+  return ['-nodisp', '-autoexit', '-loglevel', 'quiet',
+    '-volume', String(normalizeVolume(volume)), String(file)];
+}
+
 /** 预算按自然日重置；文件坏了就当今天还没用。 */
 function readBudget(file, today) {
   try {
@@ -363,7 +391,7 @@ export async function attach(api, options = {}) {
     }
     let child;
     try {
-      child = spawn(cfg.ffplay, ['-nodisp', '-autoexit', '-loglevel', 'quiet', out.file],
+      child = spawn(cfg.ffplay, ffplayArgs(out.file, readVolume()),
         { stdio: 'ignore', windowsHide: true });
     } catch {
       try { api.emitSpeech({ text: ev.text, at: ev.at ?? null, state: 'skipped' }); } catch { /* 没人听 */ }

@@ -777,6 +777,44 @@ def _wrapped_text_height(text: str, font, width: int) -> int:
     return max(1, len(lines)) * line_h
 
 
+def scaled_wav_path(src: Path, volume: int) -> Path | None:
+    """按 0–100 缩放 16-bit PCM wav，写到同目录的 `.vol<N>.wav`。
+
+    `winsound` 没有音量参数，而重启那两条 wav 是预渲染的 PCM —— 只能在窗里自己缩样本。
+    `None` = 静音（不播）；读不出来 / 不是 16-bit 就原样播，音量不该把这条提示吞掉。
+    """
+    try:
+        vol = max(0, min(100, int(round(float(volume)))))
+    except (TypeError, ValueError):
+        vol = 100
+    if vol >= 100:
+        return src
+    if vol <= 0:
+        return None
+    try:
+        import array
+        import wave
+        with wave.open(str(src), "rb") as r:
+            channels, width, rate = r.getnchannels(), r.getsampwidth(), r.getframerate()
+            raw = r.readframes(r.getnframes())
+        if width != 2:
+            return src
+        samples = array.array("h")
+        samples.frombytes(raw)
+        scale = vol / 100.0
+        for i, sample in enumerate(samples):
+            samples[i] = int(sample * scale)
+        out = src.with_name(f"{src.stem}.vol{vol}{src.suffix}")
+        with wave.open(str(out), "wb") as w:
+            w.setnchannels(channels)
+            w.setsampwidth(width)
+            w.setframerate(rate)
+            w.writeframes(samples.tobytes())
+        return out
+    except Exception:
+        return src
+
+
 def append_user(text: str) -> None:
     entry = {"role": "user", "text": text, "at": int(time.time() * 1000)}
     sid = bound_sid_full()
@@ -9523,6 +9561,9 @@ class LiveGlass:
     # 列宽沿用原来单列的最窄档，文字宽度守卫（check-settings-card.py）不用重调。
     SETTINGS_COLW = 456
     SETTINGS_GAP = 16
+    # 音量滑条的旋钮半径：2026-12-04 用户要「像绿框那样大」，12px 的圆点太小；36px 直径
+    # 在 56px 的行高里上下各留 10px。轨道右端也按它留位，别让 100% 压到旋钮。
+    SETTINGS_VOLUME_KNOB_R = 18
     # 右栏「开关」里的行；其余 SETTINGS_ROWS 归左栏「节奏与画质」（2026-11-30）。
     SETTINGS_SWITCH_KEYS = ("enabled", "onWindowClose", "collapsedBubble", "keepOnTop",
                             "pointer.enabled")
@@ -9674,6 +9715,38 @@ class LiveGlass:
             cur = default
         return cur if cur in options else default
 
+    def _settings_volume(self, data: dict) -> int:
+        """当前音量（0–100）。存在 `see-now.json` 的 `volume`：TTS 和窗播 wav 都按它。"""
+        try:
+            v = int(round(float(data.get("volume", 100))))
+        except (TypeError, ValueError):
+            v = 100
+        return max(0, min(100, v))
+
+    def _settings_volume_at(self, x: int, row: dict) -> int:
+        """把画布 x 换算成 0–100；轨道外的坐标夹到两端。"""
+        tx0, tx1 = row.get("track") or (0, 1)
+        span = max(1, tx1 - tx0)
+        return int(round(max(0.0, min(1.0, (x - tx0) / span)) * 100))
+
+    def _settings_volume_paint(self, v: int, row: dict) -> None:
+        """只改滑条那几件 item，不重画整张卡（拖动时每次重画会闪）。"""
+        st = self._settings
+        if not st:
+            return
+        c = st["canvas"]
+        tx0, tx1 = row.get("track") or (0, 0)
+        cy = row.get("cy") or 0
+        kr = row.get("knob_r") or self.SETTINGS_VOLUME_KNOB_R
+        kx = tx0 + (tx1 - tx0) * v / 100.0
+        try:
+            c.coords("volumefill", tx0, cy, kx, cy)
+            c.coords("volumeknob", kx - kr, cy - kr, kx + kr, cy + kr)
+            c.itemconfigure("volumevalue", text=f"{v}%",
+                            fill=("#8fd3ff" if v > 0 else "#77859a"))
+        except Exception:
+            pass
+
     def _settings_offset_saved(self):
         """上次拖到的卡片位置，记的是**相对悬浮窗左上角的偏移**（跨打开记着；坏值当没记过）。
 
@@ -9811,6 +9884,9 @@ class LiveGlass:
         if getattr(self, "_scope_menu", False):
             for _val, _label in self.SPEAK_OPTIONS:
                 right.append({"kind": "scopeopt", "value": _val, "label": _label, "h": 44})
+        # 音量（0–100，写 see-now.json，热读）：TTS 与两条窗播 wav 都按它；拖动只改画布，
+        # 松手才落盘 —— 免得每一次 Motion 都重写整份配置。
+        right.append({"kind": "volume", "value": self._settings_volume(data), "h": 56})
         right.append({"kind": "sep", "h": 8})
         # 「检查当前选项是否生效」：点了给宿主一个时间戳，结果由宿主落成居中气泡
         right.append({"kind": "header", "text": "维护", "h": 40})
@@ -9969,6 +10045,30 @@ class LiveGlass:
                 c.create_text(cw - 30, (y0 + y1) // 2, text=("✓" if sel else ""),
                               anchor="e", fill="#8fd3ff", font=f11b,
                               tags=(f"scopecheck_{v}",))
+            elif kind == "volume":
+                v = max(0, min(100, int(r.get("value") or 0)))
+                cy = (y0 + y1) // 2
+                r["cy"] = cy
+                # 轨道右端给百分比留出「三位数宽 + 旋钮半径 + 间距」：150% DPI 下 100%
+                # 会顶到旋钮上（2026-12-04 实报）。按字体量，不写死像素。
+                kr = self.SETTINGS_VOLUME_KNOB_R
+                tx0 = 120
+                tx1 = max(tx0 + 80, cw - 30 - f11b.measure("100%") - (kr + 12))
+                # 命中 / 拖动都用**画布绝对坐标**：这一行最后会被 pending 整体右移 x0。
+                r["track"] = (x0 + tx0, x0 + tx1)
+                r["knob_r"] = kr
+                kx = tx0 + (tx1 - tx0) * v / 100.0
+                c.create_text(36, cy, text="音量", anchor="w", fill="#dfe9f6",
+                              font=f11, tags=("volumerow", "volumelabel"))
+                c.create_line(tx0, cy, tx1, cy, fill="#2a3a4f", width=4,
+                              capstyle="round", tags=("volumerow", "volumetrack"))
+                c.create_line(tx0, cy, kx, cy, fill="#8fd3ff", width=4,
+                              capstyle="round", tags=("volumerow", "volumefill"))
+                c.create_oval(kx - kr, cy - kr, kx + kr, cy + kr, fill="#8fd3ff",
+                              outline="#0c1118", width=1, tags=("volumerow", "volumeknob"))
+                c.create_text(cw - 30, cy, text=f"{v}%", anchor="e",
+                              fill=("#8fd3ff" if v > 0 else "#77859a"),
+                              font=f11b, tags=("volumerow", "volumevalue"))
             elif kind == "voiceopt":
                 sel = r["value"] == _vmode
                 v = r["value"]
@@ -10116,6 +10216,15 @@ class LiveGlass:
             elif r["kind"] == "scopeopt":
                 if not r.get("disabled"):
                     self._settings_pick_scope(r["value"])
+            elif r["kind"] == "volume":
+                tx0, tx1 = r.get("track") or (0, 0)
+                kr = r.get("knob_r") or 6
+                if tx0 - kr <= e.x <= tx1 + kr:
+                    st["vol_drag"] = True
+                    v = self._settings_volume_at(e.x, r)
+                    r["value"] = v
+                    st["volume"] = v
+                    self._settings_volume_paint(v, r)
             elif r["kind"] == "checkbtn":
                 self._settings_check()
             elif r["kind"] == "restartbtn":
@@ -10394,9 +10503,13 @@ class LiveGlass:
                    else host_restart.restart_bye_wav())
             if not wav:
                 return
+            # `winsound` 没有音量参数：按当前 volume 缩 16-bit PCM；0 = 静音，直接不播。
+            play = scaled_wav_path(wav, self._settings_volume(cfg))
+            if not play:
+                return
             import winsound
             winsound.PlaySound(
-                str(wav),
+                str(play),
                 winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
             )
         except Exception:
@@ -10454,7 +10567,19 @@ class LiveGlass:
         不再算回默认位置。
         """
         st = self._settings
-        if not st or not st.get("drag"):
+        if not st:
+            return
+        if st.get("vol_drag"):
+            rows = [r for r in (st.get("rows") or []) if r.get("kind") == "volume"]
+            if rows:
+                row = rows[0]
+                v = self._settings_volume_at(e.x, row)
+                if v != row.get("value"):
+                    row["value"] = v
+                    st["volume"] = v
+                    self._settings_volume_paint(v, row)
+            return
+        if not st.get("drag"):
             return
         dx, dy = st["drag"]
         x, y = int(e.x_root - dx), int(e.y_root - dy)
@@ -10473,6 +10598,10 @@ class LiveGlass:
         """
         st = self._settings
         if not st:
+            return
+        if st.get("vol_drag"):
+            st["vol_drag"] = False
+            self._settings_write("volume", int(st.get("volume", 100)))
             return
         st["drag"] = None
         pos = st.get("pos")
