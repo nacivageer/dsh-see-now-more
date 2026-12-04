@@ -20,7 +20,7 @@ import { ensureRestartBye, restartByeLine } from './restart-bye.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
 import { condenseForSpeech } from './condense.js';
 import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
-import { ANNOUNCE_REGISTER, LONG_HINT_LINE, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESULT_KINDS, RESTART_NOTICE, announceFor, notifyLine } from './canned-lines.js';
+import { ANNOUNCE_REGISTER, LONG_HINT_LINE, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESULT_KINDS, RESTART_BACK_OBSERVER, RESTART_NOTICE, announceFor, notifyLine } from './canned-lines.js';
 import { isRestartReceiptEvent, pickRestartBack } from './restart-lines.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
@@ -1130,8 +1130,18 @@ async function registerAll(ctx) {
             pendingRestartBack = null;
           } else if (isRestartReceiptEvent(event, pendingRestartBack)) {
             pendingRestartBack = null;
+            /**
+             * 语音**跟着窗里正在看的那个会话**（2026-12-04 用户定）：回执进的是排重启的会话，
+             * 窗却可能绑在另一个会话上 —— 在那个会话的语境里念「好了，我继续」是错位。
+             * 没绑定时窗跟着最近活动的会话走，回执刚叫醒它，念就对了。
+             */
+            const bound = boundSessionNow();
             if (speakScopeNow() !== 'off') {
-              void speakFixedLine(pickRestartBack({ dir: chatDir() }), 'restart-back');
+              if (!bound || bound === id) {
+                void speakFixedLine(pickRestartBack({ dir: chatDir() }), 'restart-back');
+              } else {
+                log(`重启回执进了 ${id}，但窗绑的是 ${bound}：不念回执句`);
+              }
             }
           }
         }
@@ -3266,6 +3276,12 @@ async function registerAll(ctx) {
           }
         } else {
           log('窗发起、没有发起会话：只留窗里那条告知，不叫醒模型（叫醒会让它非预期地跑起来）');
+          /**
+           * 中性句，不是三句轮换（2026-12-04 用户定）：没人被叫停，也就没人「继续」。
+           * 这句要在**写回执的同一刻**念 —— 这个场景没有模型回合可以对齐，
+           * 窗里那条「已回到 v…」就是唯一的锚（再等就永远等不到）。
+           */
+          void speakFixedLine(RESTART_BACK_OBSERVER, 'restart-back');
         }
       }
     } catch (e) {

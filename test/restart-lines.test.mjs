@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { RESTART_BACK_FILE, isRestartReceiptEvent, pickRestartBack } from '../src/restart-lines.js';
-import { RESTART_BACK_VARIANTS } from '../src/canned-lines.js';
+import { RESTART_BACK_OBSERVER, RESTART_BACK_VARIANTS } from '../src/canned-lines.js';
 import { RESTART_RECEIPT_MARK } from '../src/host-info.js';
 
 const freshDir = () => mkdtempSync(join(tmpdir(), 'see-restart-back-'));
@@ -58,15 +58,23 @@ test('index.js：排重启时说了提示句，收到回执时说了回来那句
   assert.match(hook, /isRestartReceiptEvent\(event, pendingRestartBack\)/, '事件钩子里没认回执那条消息');
   assert.match(hook, /speakFixedLine\(pickRestartBack\(\{ dir: chatDir\(\) \}\), 'restart-back'\)/,
     '认出回执后没有播「我回来了」');
+  // 语音跟着窗里正在看的会话：绑的是别人就不在那语境里说「我继续」（2026-12-04 用户定）
+  assert.match(hook, /const bound = boundSessionNow\(\)/, '回执发声前没看绑定会话');
+  assert.match(hook, /if \(!bound \|\| bound === id\)/, '没有「绑定会话是别人就不念」的判断');
   // 两种回执：窗里那条只告知、不叫醒（投绑定会话）；带「继续」的模型回执只投发起会话
   assert.match(src, /appendNotice\(back\.text, boundSessionNow\(\) \?\? ''\)/,
     '窗里那条告知没投给绑定会话');
   assert.match(src, /const sid = String\(back\.intent\?\.session \|\| ''\)/,
     'sid 还在回退到绑定会话（会把非发起会话叫醒）');
   assert.match(src, /只留窗里那条告知，不叫醒模型/, '空 sid 分支没写清楚为什么谁都不叫');
+  // 窗按钮（没有发起者）回来只说中性句：没人被叫停，就不能说「我继续」
+  const noInitiator = src.slice(src.indexOf('只留窗里那条告知，不叫醒模型'),
+    src.indexOf('只留窗里那条告知，不叫醒模型') + 600);
+  assert.match(noInitiator, /speakFixedLine\(RESTART_BACK_OBSERVER, 'restart-back'\)/,
+    '窗按钮回来没有中性句');
   // 文案只有一份：index.js 的**代码**里不许再硬编码那几句（注释里提到不算）
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  for (const line of [RESTART_BACK_VARIANTS[0], '看来重启成功了。', '好了，我继续。']) {
+  for (const line of [...RESTART_BACK_VARIANTS, '重启好了。']) {
     assert.ok(!code.includes(line), `index.js 里出现了硬编码的「${line}」`);
   }
 });
