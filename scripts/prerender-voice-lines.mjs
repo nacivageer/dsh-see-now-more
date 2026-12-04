@@ -5,8 +5,9 @@
  * 几十遍——`我发了【新】消息。` 一天几十次，就该只买一次。预热之后运行时命中缓存，
  * **零扣费、零网络往返**，第一声也更早。
  *
- * 台词清单在 `src/canned-lines.js`（两个来源：`src/index.js` 的两句提示 + 四档模式播报）。
- * 它们统一走**反应档**——通知是「在旁边接一句」，不是交代进度。
+ * 台词清单在 `src/canned-lines.js`（通知 / 超长提示 / announce / 模式播报 / 重启前后）。
+ * 每条按它**真正会用到的档**渲染：通知在两种范围下各一份（对话 / 反应），模式播报与
+ * 重启前后钉干练档，announce 各一档。
  *
  * 跑法：`node scripts/prerender-voice-lines.mjs`（先配好 `~/.dsh/voice.json`）。
  * 已有的跳过，重跑不会重复花钱；`--dry` 只列句子不合成。
@@ -42,7 +43,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     console.log(`这个适配器（${url}）没有 prerender，跳过预渲染。`);
     process.exit(0);
   }
-  console.log(`固定句 ${CANNED_LINES.length} 条（反应档）：`);
+  console.log(`固定句 ${CANNED_LINES.length} 条（按各自档位）：`);
   for (const line of CANNED_LINES) console.log(`  - ${line}`);
   if (dry) {
     console.log('（--dry：没有合成，也没扣费）');

@@ -228,6 +228,12 @@ export function finishRestart({ dir, hostPid = process.pid, version = '?', now =
 }
 
 /**
+ * 回执那条消息的开头。**独立常量**：插件要在 `session/event` 里认出「回执真的进到模型这一轮」，
+ * 认的就是这几个字（见 `restart-lines.js` 的 `isRestartReceiptEvent`）——两边写两份迟早漂移。
+ */
+export const RESTART_RECEIPT_MARK = '（看屏幕 · 系统回执）';
+
+/**
  * 把回执送进会话时用的那一句。**纯函数**。
  *
  * 为什么要送：重启完成后，回执原先只写进 `chat.jsonl` 和 `restart.json` ——
@@ -235,7 +241,7 @@ export function finishRestart({ dir, hostPid = process.pid, version = '?', now =
  */
 export function restartWakeText(receipt) {
   const t = String(receipt ?? '').trim();
-  return `（看屏幕 · 系统回执）${t || '重启完成'}\n`
+  return `${RESTART_RECEIPT_MARK}${t || '重启完成'}\n`
     + '这条是悬浮窗写的回执，不用再调 `status` 核对；要继续刚才没做完的事就接着做。';
 }
 

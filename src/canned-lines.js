@@ -5,12 +5,14 @@
  * 提前合成进缓存就只买一次；更要紧的是它们**不是同一种说话方式**——
  * 通知和模式播报是「在旁边接一句」，不是交代进度。所以按用途分组、各配语气档。
  *
- * 四类：
+ * 五类：
  *  - **通知**（`NOTIFY_VARIANTS`）：最高频，一组变体轮换，保证不与上两次重复；
  *  - **进度 / 求助 / 收尾**（`ANNOUNCE`）：由 agent 在合适的时机主动发（`action:"announce"`），
  *    插件不猜时间、不猜关键词；
  *  - **超长提示**：信息性，固定；
- *  - **四档模式播报**：信息性，固定。
+ *  - **四档模式播报**：信息性，固定；
+ *  - **重启前后**（`RESTART_NOTICE` / `RESTART_BACK_VARIANTS`）：排上重启、以及回来收到回执时
+ *    各说一句 —— 那两个时刻模型正好不在场（旧宿主已经被杀、新宿主还没跑起来），只能由插件说。
  *
  * 改文案时同步这里，`test/canned-lines.test.mjs` 会拦漂移。
  */
@@ -45,6 +47,26 @@ export const NOTIFY_RECENT_MS = 60_000;
 export const LONG_HINT_LINE = '我发了很【长】的一条消息，你暂停看看吧。';
 
 /**
+ * 排上重启时说的那一句（2026-12-04）。
+ *
+ * 这一刻模型还在回合里，但说完这句、这一轮结束，窗就会动手杀进程 —— 所以这句要短、
+ * 要像「我先离开一下」，不能像交代一篇进度。
+ */
+export const RESTART_NOTICE = '稍等，我把dsh重启一下。';
+
+/**
+ * 重启回来时说的那一句（2026-12-04）：三句轮换。
+ *
+ * 新宿主收到回执的那一刻说，**跨重启也不连着重复** —— 轮换状态落盘，见 `restart-lines.js`。
+ * 三句都是「我还在，接着来」的意思，挑哪句都不改变事实。
+ */
+export const RESTART_BACK_VARIANTS = Object.freeze([
+  '我回来了。',
+  '看来重启成功了。',
+  '好了，我继续。',
+]);
+
+/**
  * 由 agent 主动发的那几句。
  *
  * `kind` → 句子 + 语气档。档位不是随手写的：坏消息和收尾带遗留要慢、要重量（`long`），
@@ -77,6 +99,8 @@ export const RESULT_KINDS = Object.freeze(['done', 'partial', 'failed']);
 export const CANNED_LINES = Object.freeze([
   ...NOTIFY_VARIANTS,
   LONG_HINT_LINE,
+  RESTART_NOTICE,
+  ...RESTART_BACK_VARIANTS,
   ...Object.values(MODE_ANNOUNCE),
 ]);
 
@@ -150,14 +174,21 @@ const bare = (text) => norm(text).replace(/[。！？…!?.]+$/, '');
 
 const MODE_LINES = new Set(Object.values(MODE_ANNOUNCE).map(bare));
 
+/** 钉干练档的固定句：事实回执（模式播报、重启前后）。 */
+const PINNED_SHORT = new Set([
+  ...MODE_LINES,
+  ...[RESTART_NOTICE, ...RESTART_BACK_VARIANTS].map(bare),
+]);
+
 /**
  * 固定句**钉死**的档位（`null` = 没钉，按朗读范围和字数走）。
  *
- * 模式播报钉干练档（2026-12-04 实听）：它报的是「你刚切到哪一档」这种事实，
- * 反应档那句「语气松、别端着」的指令会让它念得发飘、发轻。
+ * 模式播报与重启前后都钉干练档（2026-12-04 实听）：它们报的是「你刚切到哪一档」「我回来了」
+ * 这种事实，反应档那句「语气松、别端着」的指令会让它念得发飘、发轻；重启那句还容易被
+ * 念成「在旁边接一句」的随口感，像没把重启当回事。
  */
 export function cannedRegister(text) {
-  if (MODE_LINES.has(bare(text))) return 'short';
+  if (PINNED_SHORT.has(bare(text))) return 'short';
   return null;
 }
 

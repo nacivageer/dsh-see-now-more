@@ -226,7 +226,7 @@ export async function wakeSession(ctx, { sessionId, text, steer = false, sourceK
       const sessions = serviceOf(ctx, 'sessions');
       if (sessions?.flush && agent.session) flushed = await sessions.flush(agent.session);
     } catch { flushed = false; }
-    return { ok: true, via, flushed };
+    return { ok: true, via, flushed, messageId: msg.id };
   } catch (e) {
     return { ok: false, reason: String(e?.message ?? e).slice(0, 160) };
   }

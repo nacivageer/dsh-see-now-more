@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs';
 
 import {
   ANNOUNCE, ANNOUNCE_REGISTER, CANNED_LINES, LONG_HINT_LINE, NOTIFY_RECENT_MS, NOTIFY_RECENT_ONLY,
-  NOTIFY_VARIANTS, RESULT_KINDS, announceFor, cannedRegister, createRotator, isCannedLine, notifyLine, registersForCanned,
+  NOTIFY_VARIANTS, RESTART_BACK_VARIANTS, RESTART_NOTICE, RESULT_KINDS, announceFor, cannedRegister,
+  createRotator, isCannedLine, notifyLine, registersForCanned,
 } from '../src/canned-lines.js';
 import { MODE_ANNOUNCE } from '../src/mode-announce.js';
 
@@ -59,6 +60,17 @@ test('四档模式播报一条不少地进了清单', () => {
     assert.ok(CANNED_LINES.includes(line), `清单缺了模式播报「${line}」`);
   }
   assert.ok(CANNED_LINES.includes(LONG_HINT_LINE));
+});
+
+test('重启前后那几句：逐字对得上，进清单，钉干练档', () => {
+  // 文案是用户定的（2026-12-04），改一个字就是改行为，所以逐字钉住
+  assert.equal(RESTART_NOTICE, '稍等，我把dsh重启一下。');
+  assert.deepEqual([...RESTART_BACK_VARIANTS], ['我回来了。', '看来重启成功了。', '好了，我继续。']);
+  for (const line of [RESTART_NOTICE, ...RESTART_BACK_VARIANTS]) {
+    assert.ok(CANNED_LINES.includes(line), `清单里缺「${line}」—— 预渲染不会覆盖它`);
+    assert.equal(cannedRegister(line), 'short', `「${line}」该钉干练档`);
+    assert.deepEqual(registersForCanned(line), ['short']);
+  }
 });
 
 test('清单里没有重复句（重复 = 白花一次合成费）', () => {
