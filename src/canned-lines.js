@@ -39,7 +39,7 @@ export const NOTIFY_RECENT_ONLY = Object.freeze(new Set([
 ]));
 
 /** 「间隔比较短」的判据：上一条与这一条之间不超过这个毫秒数。 */
-export const NOTIFY_RECENT_MS = 2 * 60_000;
+export const NOTIFY_RECENT_MS = 60_000;
 
 /** 超长消息：信息性，不轮换。 */
 export const LONG_HINT_LINE = '我发了很【长】的一条消息，你暂停看看吧。';

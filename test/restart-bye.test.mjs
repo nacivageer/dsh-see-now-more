@@ -209,6 +209,24 @@ test('切档跟随：index.js 里有周期检查（定时器 + 工具入口）',
   assert.match(src, /重启播报的 wav 也要跟着当前档走[\s\S]{0,200}void ensureRestartBye\(/, '工具入口没顺手刷');
 });
 
+test('一组重启台词：每次挑一句，且同一次运行里保持不变', async () => {
+  const dir = makeHome();
+  const { file } = makeAdapter(dir);
+  baseConfig(dir, { adapter: file, tts: { voice: 'x' } });
+  try {
+    writeJson(dir, 'see-now.json', {
+      restartBye: ['第一句。', '第二句。', '第三句。'],
+      speakScope: 'notify',
+    });
+    const { restartByeText, restartByeCandidates } = await import('../src/restart-bye.js');
+    const list = restartByeCandidates(envFor(dir));
+    assert.deepEqual(list, ['第一句。', '第二句。', '第三句。']);
+    const first = restartByeText(envFor(dir));
+    assert.ok(list.includes(first), `挑出来的「${first}」不在候选里`);
+    assert.equal(restartByeText(envFor(dir)), first, '同一次运行里应当固定');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('精炼 ↔ 非精炼换念法：指纹要变，窗口才不会一直播上一档', async () => {
   const dir = makeHome();
   const { file, count } = makeAdapter(dir);

@@ -485,7 +485,11 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
   if (raw.restartBye !== undefined) {
     if (raw.restartBye === null || raw.restartBye === false) restartBye = null;
     else if (typeof raw.restartBye === 'string') restartBye = raw.restartBye.trim() || null;
-    else warnings.push('restartBye 必须是字符串（null / 空串 = 关掉重启播报），已用默认台词');
+    // 一组台词：每次启动挑一句（2026-12-04）。空数组 = 关掉播报。
+    else if (Array.isArray(raw.restartBye)) {
+      const list = raw.restartBye.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
+      restartBye = list.length ? list : null;
+    } else warnings.push('restartBye 必须是字符串或字符串数组（null / 空 = 关掉重启播报），已用默认台词');
   }
 
   /**

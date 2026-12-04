@@ -56,24 +56,46 @@ function metaPath(env = process.env) {
 }
 
 /**
- * 当前配置的台词；`null` = 关掉播报（`restartBye: null` / `false` / 空串）。
- * 读的是 `readTuning()`，和 `speakScope` 一个来源（热读，改完下一句就生效）。
+ * 配置里的候选台词（可以是一句，也可以是一组）。
+ * `null` = 关掉播报（`restartBye: null` / `false` / 空串 / 空数组）。
  */
-export function restartByeText(env = process.env) {
+export function restartByeCandidates(env = process.env) {
   try {
     const v = readTuning({ env }).restartBye;
-    return typeof v === 'string' && v.trim() ? v.trim() : null;
+    if (typeof v === 'string') return v.trim() ? [v.trim()] : [];
+    if (Array.isArray(v)) return v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
+    return [];
   } catch {
-    return null;
+    return [];
   }
 }
 
+/** 本进程挑中的那句：同一次运行里始终一致，跨重启才换（一组台词轮着念）。 */
+let chosenText = null;
+let chosenForPid = 0;
+
 /**
- * 指纹：缓存版本 + 台词 + 念法变体 + 声音配置。空串 = 没配适配器（无从渲染）。
+ * 当前要念的那句；`null` = 不说。
+ * 配一组台词时按进程挑一句——**每个宿主进程只挑一次**，指纹里带 pid，所以下次启动会重渲染。
+ */
+export function restartByeText(env = process.env) {
+  const list = restartByeCandidates(env);
+  if (!list.length) return null;
+  if (list.length === 1) return list[0];
+  if (chosenText && chosenForPid === process.pid && list.includes(chosenText)) return chosenText;
+  chosenText = list[Math.floor(Math.random() * list.length)];
+  chosenForPid = process.pid;
+  return chosenText;
+}
+
+/**
+ * 指纹：缓存版本 + 台词 + 念法变体 + 声音配置 + **进程号**。空串 = 没配适配器（无从渲染）。
  *
- * 为什么带「变体」（2026-12-04）：精炼档和其它范围的念法不同——精炼整段在交代进度，
- * 告别句跟着用交代进度那档；其余范围是「在旁边接一句」。不带变体的话，换了朗读范围
- * 指纹不变，窗会一直播上一档的缓存，听起来像没换过。
+ * - 为什么带「变体」（2026-12-04）：精炼档和其它范围的念法不同——精炼整段在交代进度，
+ *   告别句跟着用交代进度那档；其余范围是「在旁边接一句」。不带变体的话，换了朗读范围
+ *   指纹不变，窗会一直播上一档的缓存，听起来像没换过。
+ * - 为什么带「进程号」（2026-12-04）：配了一组台词时，每次重启要换一句。进程号变了
+ *   指纹就变，`ensureRestartBye` 自然重渲染。代价是每次启动多合成一句（约几分钱）。
  */
 export function restartByeFingerprint(env = process.env) {
   const text = restartByeText(env);
@@ -83,7 +105,7 @@ export function restartByeFingerprint(env = process.env) {
   let scope = 'off';
   try { scope = String(readTuning({ env }).speakScope ?? 'off'); } catch { /* 读不到按非精炼 */ }
   const variant = scope === 'full' ? 'full' : 'live';
-  return `${RESTART_BYE_VERSION}|${text}|${variant}|${sig}`;
+  return `${RESTART_BYE_VERSION}|${text}|${variant}|${sig}|${process.pid}`;
 }
 
 function readMeta(env = process.env) {
