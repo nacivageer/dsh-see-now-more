@@ -177,6 +177,28 @@ export function restartLine(restart) {
 }
 
 /**
+ * 队列里已经有一条重启时，**第二个来排的会话**看到的那段话。**纯函数**。
+ *
+ * 并发时 `queueRestart` 只留一条（`already`），回执只投给**先排的那个会话**；
+ * 2026-12-04 实测两个会话同时排：第二个会话拿到的还是「回执会自己发进这个会话」，
+ * 而它根本收不到 —— 投给谁得说清楚。
+ *
+ * @param {{session?:string, phase?:string}} intent 队列里那条
+ * @param {string} who 现在来排的会话
+ */
+export function restartAlreadyText(intent, who = '') {
+  const sid = String(intent?.session || '');
+  const phase = String(intent?.phase || '');
+  const me = String(who || '');
+  if (!sid || !me || sid === me) {
+    return `已经排着了（相位 ${phase}）：不用重复排。重启结束后回执会自己发进这个会话。`;
+  }
+  const short = sid.replace(/^session-/, '').slice(0, 8);
+  return `已经排着了（相位 ${phase}）：是会话 ${short} 排的，不是本会话；`
+    + '回执只进它，本会话不会收到。';
+}
+
+/**
  * 回执文案。**纯函数**：时间、pid、版本都由调用方给，测试才好固定。
  *
  * @param {{by?:string, oldHostPid?:number, at?:number}} intent
