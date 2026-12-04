@@ -417,8 +417,11 @@ export async function render(text, { out, options = {} } = {}) {
       '--timeout', '60s', ...(cfg.instructions.short ? ['--instructions', cfg.instructions.short] : [])],
     { timeout: SYNTH_TIMEOUT_MS, windowsHide: true });
     if (r.status !== 0 || !existsSync(raw)) return { ok: false, reason: `breeze 合成失败（exit ${r.status}）` };
+    // 显式 `-f wav`：调用方给的文件名可能不是 .wav（宿主用 `restart-bye.wav.tmp`），
+    // 靠扩展名猜格式会直接失败 —— 2026-12-04 实报。
     const conv = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', raw,
-      '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', out], { timeout: 60000, windowsHide: true });
+      '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', '-f', 'wav', out],
+    { timeout: 60000, windowsHide: true });
     if (conv.status !== 0) return { ok: false, reason: 'ffmpeg 转 PCM wav 失败' };
     return { ok: true };
   } catch (e) {
