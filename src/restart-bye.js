@@ -27,8 +27,12 @@ import { renderConfiguredVoice, voiceSignature } from './voice.js';
 
 export const RESTART_BYE_FILE = 'restart-bye.wav';
 export const RESTART_BYE_META = 'restart-bye.json';
-/** 缓存格式版本：渲染流程 / 文件格式变了就 +1，旧缓存自动重做。 */
-export const RESTART_BYE_VERSION = 1;
+/**
+ * 缓存格式版本：渲染流程 / 文件格式变了就 +1，旧缓存自动重做。
+ * 2（2026-12-04）：合成前会给没有终止标点的台词补「。」——尾音不再硬断；
+ * 指纹里的台词没变，所以只能靠版本号把旧 wav 顶掉。
+ */
+export const RESTART_BYE_VERSION = 2;
 /** 失败后多久再试（秒）：避免每条回复都去撞一次断网的合成接口。 */
 const RETRY_MS = 60_000;
 /** 小于这个字节数的 wav 当成坏文件（正常一条 2–3 秒的 PCM 是 50–150 KB）。 */
