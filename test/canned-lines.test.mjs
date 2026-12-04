@@ -10,8 +10,9 @@ import { readFileSync } from 'node:fs';
 
 import {
   ANNOUNCE, ANNOUNCE_REGISTER, CANNED_LINES, LONG_HINT_LINE, NOTIFY_RECENT_MS, NOTIFY_RECENT_ONLY,
-  NOTIFY_VARIANTS, RESTART_BACK_VARIANTS, RESTART_NOTICE, RESULT_KINDS, announceFor, cannedRegister,
-  createRotator, isCannedLine, notifyLine, registersForCanned,
+  NOTIFY_VARIANTS, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESTART_BACK_VARIANTS,
+  RESTART_NOTICE, RESULT_KINDS, announceFor, cannedRegister, createRotator, isCannedLine, notifyLine,
+  registersForCanned,
 } from '../src/canned-lines.js';
 import { MODE_ANNOUNCE } from '../src/mode-announce.js';
 
@@ -71,6 +72,45 @@ test('重启前后那几句：逐字对得上，进清单，钉干练档', () =>
     assert.equal(cannedRegister(line), 'short', `「${line}」该钉干练档`);
     assert.deepEqual(registersForCanned(line), ['short']);
   }
+});
+
+test('预设四档与提醒句：逐字对得上，进清单，钉干练档', () => {
+  // 文案是用户定的（2026-12-04），逐字钉住；键要和 window.py 的 PRESET_OPTIONS 对齐
+  assert.deepEqual({ ...PRESET_ANNOUNCE }, {
+    none: '好，预设回到默认了。',
+    game: '好，切到游戏模式了。',
+    text: '需要读字幕是吧，我会盯紧一点。',
+    off: '读字幕关掉了。',
+  });
+  assert.equal(PRESET_REMINDER, '现在没在看屏幕，预设不会自己开，要看的时候说一声。');
+  // 只有「像要开始看/读」的两档配提醒；无 / 关读字幕是复位和关掉，补了是啰嗦
+  assert.deepEqual([...PRESET_WANTS_VISION], ['game', 'text']);
+  for (const line of [...Object.values(PRESET_ANNOUNCE), PRESET_REMINDER]) {
+    assert.ok(CANNED_LINES.includes(line), `清单里缺「${line}」—— 预渲染不会覆盖它`);
+    assert.equal(cannedRegister(line), 'short', `「${line}」该钉干练档`);
+    assert.deepEqual(registersForCanned(line), ['short']);
+  }
+});
+
+test('docs/固定句.md：清单里每条都原样在文档里（发版前核文档用）', () => {
+  const doc = readFileSync(new URL('../docs/固定句.md', import.meta.url), 'utf8');
+  for (const line of [...CANNED_LINES, ...Object.values(ANNOUNCE)]) {
+    assert.ok(doc.includes(line), `文档缺「${line}」—— 改文案时同步 docs/固定句.md`);
+  }
+});
+
+test('index.js：预设变了会报一句，没在采集时补一句提醒（源码守卫）', () => {
+  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  const start = src.indexOf('const gameWatcher');
+  assert.ok(start > 0, 'index.js 里找不到 gameWatcher');
+  const body = src.slice(start, src.indexOf('}, 1500);', start));
+  assert.match(body, /PRESET_ANNOUNCE\[presetNow\]/, '预设变化没接固定句');
+  assert.match(body, /const hintVision = !watching && PRESET_WANTS_VISION\.has\(presetNow\)/,
+    '提醒句的触发条件不对（只有游戏 / 读字幕该补）');
+  assert.match(body, /if \(hintVision\) presetLines\.push\(PRESET_REMINDER\)/, '该补提醒时没补');
+  assert.match(body, /void speakFixedLine\(presetLines, 'preset'\)/, '预设变化没有发声');
+  assert.match(body, /visionTail/, '系统气泡没说明「预设不会开视觉」');
+  assert.match(body, /预设只调视觉循环和读字，不会开视觉/, '给模型的 note 没说明它不碰视觉');
 });
 
 test('清单里没有重复句（重复 = 白花一次合成费）', () => {

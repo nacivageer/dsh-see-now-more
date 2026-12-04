@@ -28,6 +28,7 @@ const FILES = [
   'docs/机制.md',
   'docs/实测.md',
   'docs/决策记录.md',
+  'docs/固定句.md',
   ...readdirSync(TASK_DIR).filter((f) => f.endsWith('.md')).sort()
     .map((f) => `docs/tasks/${f}`),
 ];

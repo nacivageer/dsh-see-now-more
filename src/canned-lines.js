@@ -5,12 +5,14 @@
  * 提前合成进缓存就只买一次；更要紧的是它们**不是同一种说话方式**——
  * 通知和模式播报是「在旁边接一句」，不是交代进度。所以按用途分组、各配语气档。
  *
- * 五类：
+ * 六类：
  *  - **通知**（`NOTIFY_VARIANTS`）：最高频，一组变体轮换，保证不与上两次重复；
  *  - **进度 / 求助 / 收尾**（`ANNOUNCE`）：由 agent 在合适的时机主动发（`action:"announce"`），
  *    插件不猜时间、不猜关键词；
  *  - **超长提示**：信息性，固定；
  *  - **四档模式播报**：信息性，固定；
+ *  - **设置卡预设**（`PRESET_ANNOUNCE`）：改的是视觉循环与读字，界面没有可见变化，所以每次都说；
+ *    没在采集时再补一句「预设不会自己开视觉」；
  *  - **重启前后**（`RESTART_NOTICE` / `RESTART_BACK_VARIANTS`）：排上重启、以及回来收到回执时
  *    各说一句 —— 那两个时刻模型正好不在场（旧宿主已经被杀、新宿主还没跑起来），只能由插件说。
  *
@@ -67,6 +69,36 @@ export const RESTART_BACK_VARIANTS = Object.freeze([
 ]);
 
 /**
+ * 设置卡那四档预设（2026-12-04）。
+ *
+ * 它们改的是「视觉循环怎么跑、要不要读字」—— 节奏、条带 OCR 采样率、读字开关，
+ * 界面上没有任何可见变化，所以每次变化都说一句，和模式播报同一类（操作回执，
+ * 不是聊天内容）。键与 `window.py` 的 `PRESET_OPTIONS` / 宿主的 `presetOfTuning()` 一致。
+ */
+export const PRESET_ANNOUNCE = Object.freeze({
+  none: '好，预设回到默认了。',
+  game: '好，切到游戏模式了。',
+  text: '需要读字幕是吧，我会盯紧一点。',
+  off: '读字幕关掉了。',
+});
+
+/**
+ * 采集没在跑时的补句：预设是配置，不会自己开视觉。
+ *
+ * 2026-12-04 用户指出：光改预设很容易让人以为「进了游戏模式 / 读字幕模式就会开视觉」。
+ * 只在没在采集时念 —— 正在看的时候补它就成了废话。
+ */
+export const PRESET_REMINDER = '现在没在看屏幕，预设不会自己开，要看的时候说一声。';
+
+/**
+ * 哪几档要跟「不会开视觉」的提醒：只有游戏 / 读字幕。
+ *
+ * 这两档听名字像「要开始看 / 读」，视觉没开时最容易被误会成它们会开视觉；
+ * 无 / 关读字幕是复位和关掉，没人会那样想，再补就是啰嗦（2026-12-04 用户实听后指出）。
+ */
+export const PRESET_WANTS_VISION = Object.freeze(new Set(['game', 'text']));
+
+/**
  * 由 agent 主动发的那几句。
  *
  * `kind` → 句子 + 语气档。档位不是随手写的：坏消息和收尾带遗留要慢、要重量（`long`），
@@ -101,6 +133,8 @@ export const CANNED_LINES = Object.freeze([
   LONG_HINT_LINE,
   RESTART_NOTICE,
   ...RESTART_BACK_VARIANTS,
+  ...Object.values(PRESET_ANNOUNCE),
+  PRESET_REMINDER,
   ...Object.values(MODE_ANNOUNCE),
 ]);
 
@@ -174,18 +208,19 @@ const bare = (text) => norm(text).replace(/[。！？…!?.]+$/, '');
 
 const MODE_LINES = new Set(Object.values(MODE_ANNOUNCE).map(bare));
 
-/** 钉干练档的固定句：事实回执（模式播报、重启前后）。 */
+/** 钉干练档的固定句：事实回执（模式播报、预设、重启前后）。 */
 const PINNED_SHORT = new Set([
   ...MODE_LINES,
   ...[RESTART_NOTICE, ...RESTART_BACK_VARIANTS].map(bare),
+  ...[...Object.values(PRESET_ANNOUNCE), PRESET_REMINDER].map(bare),
 ]);
 
 /**
  * 固定句**钉死**的档位（`null` = 没钉，按朗读范围和字数走）。
  *
- * 模式播报与重启前后都钉干练档（2026-12-04 实听）：它们报的是「你刚切到哪一档」「我回来了」
- * 这种事实，反应档那句「语气松、别端着」的指令会让它念得发飘、发轻；重启那句还容易被
- * 念成「在旁边接一句」的随口感，像没把重启当回事。
+ * 模式播报、预设与重启前后都钉干练档（2026-12-04 实听）：它们报的是「你刚切到哪一档」
+ * 「我回来了」这种事实，反应档那句「语气松、别端着」的指令会让它念得发飘、发轻；
+ * 重启那句还容易被念成「在旁边接一句」的随口感，像没把重启当回事。
  */
 export function cannedRegister(text) {
   if (PINNED_SHORT.has(bare(text))) return 'short';
