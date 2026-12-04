@@ -342,6 +342,7 @@ Windows 自带三个（2026-11-19 加）：
 | `examples/voice-edge-tts.mjs` | 微软在线语音（`edge-tts`） | 联网 + 一个装了 `edge_tts` 的 Python（见下） | **音色最自然**，默认 `zh-CN-XiaoxiaoNeural`；断网时这句跳过 |
 | `examples/voice-sapi-win.mjs` | 系统 `System.Speech`（SAPI） | 无 | 离线可用，中文音色一般是 `Microsoft Huihui Desktop`；偏机械 |
 | `examples/voice-deepseek-tts.mjs` | DeepSeek 官方 TTS（`/v1/tools/tts`） | 开放平台 `sk-` key（按量计费，3 元/万字符） | 官方两把音色 `stella`（海星，女声）/ `tide`（暗潮，男声）；**不认网页登录态** |
+| `examples/voice-breeze-cli.mjs` | BreezeBlue 官方 CLI（`breeze tts`） | 装好 CLI 并登录过一次；音色是账号里的个人音色 | 三档（对话 / 长文 / 陪看反应）自动切；同句走缓存不重复计费；有每日字数上限 |
 
 设置页的「声音」一行点开是在 `关 / edge-tts / DeepSeek（海星）/ SAPI` 之间选：它改写 `~/.dsh/voice.json` 的 `adapter`，
 **下一次工具调用就换，不用重启 DSH**（`voice.json` 是热读的）。
@@ -369,6 +370,41 @@ DeepSeek 那档要开放平台的 key（`platform.deepseek.com` 申请，和 DSH
 > [docs/决策记录.md](./docs/决策记录.md) 的「声音的 key 为什么不进设置页」。
 
 默认推荐仍是 **edge-tts**：免费、不需要任何凭据、现在就能出声。
+
+Breeze 那档要先用官方 CLI 登录（`breeze login`），音色取自账号：
+
+```json
+// ~/.dsh/voice.json
+{
+  "adapter": "C:/…/examples/voice-breeze-cli.mjs",
+  "options": {
+    "voice_short": "voc_…",
+    "voice_long": "voc_…",
+    "voice_reaction": "voc_…",
+    "instructions_short": "像交代进度：句子短，语速略快，句尾收干净，不要拖。",
+    "instructions_long": "慢一点，字与字之间留一点气口，句尾放轻，不要念成播报腔。",
+    "instructions_reaction": "像坐在旁边随口接一句：语气松，情绪跟着内容走，别端着。",
+    "dailyCharBudget": 2000
+  }
+}
+```
+
+三档：**对话**（短句、`say`、新消息提示）、**长文**（超过 `longAt` 默认 60 字的精炼稿 / 旁白）、
+**反应**（`speakScope` 是 `reaction` 时整段都用它 —— 即时反应要的是「人在旁边接一句」，
+语速和情绪都比交代进度松）。任一把不填就跟着 `voice_short` 走，只换语气指令。
+
+计费按实际送出去的字数（汉字 0.2 积分/字，免费档每天 400 积分 ≈ 2000 字），
+所以两件事默认开着：**同一句（音色 + 指令 + 正文）走本地缓存**，`我发了【新】消息。` 这种
+固定句只买一次；**`dailyCharBudget` 超了这句跳过**并在控制台留一行，不会悄悄把额度烧穿。
+
+设置页的四个内置档位里没有它 —— 这档是「自定义」，手改 `voice.json` 即可（热读，下一次工具调用生效）。
+
+固定句先买一次：`node scripts/prerender-voice-lines.mjs` 把新消息提示、超长提示、四档模式播报
+（共 6 条，见 `src/canned-lines.js`）按**对话档 + 反应档**各预渲染一份进缓存，运行时零扣费、零网络往返。
+用哪一份看朗读范围：**`full`（精炼）用对话档**——整段都在交代进度，混一句「在旁边接一句」会跳戏；
+其余范围用**反应档**，通知本来就该是接一句话的口气。
+重跑只会补缺，不会重复花钱；文案改了也重跑一次（`test/canned-lines.test.mjs` 会拦「清单漂移」）。
+
 
 #### 念出来之前
 
