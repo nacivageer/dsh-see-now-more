@@ -3230,18 +3230,24 @@ async function registerAll(ctx) {
       writeHostInfo({ dir: chatDir(), version: VERSION, log });
       const back = finishRestart({ dir: chatDir(), hostPid: process.pid, version: VERSION, log });
       if (back) {
+        /**
+         * **两种回执**（2026-12-04 用户定）：
+         *
+         * - 窗里那条可见提示（`appendNotice`）：只告知「已回到 v…」，没有命令、**不叫醒模型**；
+         *   发给窗绑定的会话，谁看见都行。
+         * - 模型侧回执（`wakeSession`）：带着「继续刚才没做完的事」，**只投给发起排重启的
+         *   会话** —— 投给谁，谁就会非预期地开始跑。没发起重启的绑定会话 A 只收前者。
+         * - 窗自己点的重启没有发起者：只留窗里那条提示，谁都不叫醒。
+         */
         log(back.text);
         try { appendNotice(back.text, boundSessionNow() ?? ''); } catch { /* 写不进窗口流不算失败 */ }
-        /**
-         * 回执要**自己走进会话**（2026-11-27 指出）：只写进窗和文件的话，模型得靠
-         * 下一次主动 `status` 去要，闭环就断在这里。用宿主自己的 followup 路径投一条
-         * 「系统回执」，下一轮它就在上下文里了。
-         *
-         * 会话优先用**排重启的那一个**（`intent.session`）—— 重启前后绑定可能已经漂了，
-         * 投错会话等于把回执发给另一个人。
-         */
-        const sid = String(back.intent?.session || boundSessionNow() || '');
+        const sid = String(back.intent?.session || '');
         if (sid) {
+          /**
+           * 回执要**自己走进会话**（2026-11-27 指出）：只写进窗和文件的话，模型得靠
+           * 下一次主动 `status` 去要，闭环就断在这里。用宿主自己的 followup 路径投一条
+           * 「系统回执」，下一轮它就在上下文里了。
+           */
           try {
             const w = await wakeSession(ctx, {
               sessionId: sid, text: restartWakeText(back.text), sourceKind: 'see-now',
@@ -3259,7 +3265,7 @@ async function registerAll(ctx) {
             log(`回执送进会话出错：${e?.message ?? e}`);
           }
         } else {
-          log('回执没有目标会话（intent.session 与绑定都空），只留在窗里');
+          log('窗发起、没有发起会话：只留窗里那条告知，不叫醒模型（叫醒会让它非预期地跑起来）');
         }
       }
     } catch (e) {
