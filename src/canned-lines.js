@@ -13,8 +13,10 @@
  *  - **四档模式播报**：信息性，固定；
  *  - **设置卡预设**（`PRESET_ANNOUNCE`）：改的是视觉循环与读字，界面没有可见变化，所以每次都说；
  *    没在采集时再补一句「预设不会自己开视觉」；
- *  - **重启前后**（`RESTART_NOTICE` / `RESTART_BACK_VARIANTS`）：排上重启、以及回来收到回执时
- *    各说一句 —— 那两个时刻模型正好不在场（旧宿主已经被杀、新宿主还没跑起来），只能由插件说。
+ *  - **重启前后**（`RESTART_NOTICE` / `RESTART_BACK_VARIANTS` / `RESTART_BACK_OBSERVER`）：
+ *    排上重启说一句；回来时按「这个会话和重启的关系」分两种 —— 发起者听三句轮换（含
+ *    「我继续」），窗按钮那种没有发起者的听中性句。那两个时刻模型正好不在场
+ *    （旧宿主已经被杀、新宿主还没跑起来），只能由插件说。
  *
  * 改文案时同步这里，`test/canned-lines.test.mjs` 会拦漂移。
  */
@@ -67,6 +69,16 @@ export const RESTART_BACK_VARIANTS = Object.freeze([
   '看来重启成功了。',
   '好了，我继续。',
 ]);
+
+/**
+ * 窗按钮重启回来的那一句（2026-12-04 补）。
+ *
+ * 窗按钮的重启**没有发起会话**：没人被叫停，也没人接着做 —— 所以只能是中性句，
+ * 不能是「好了，我继续」。三句轮换里只有「我继续」在声称自己接着往下干，
+ * 放进这个场景就是假的（用户 2026-12-04 指出：本以为语音跟着绑定会话走，
+ * 但绑定会话并不一定是发起重启的那个）。
+ */
+export const RESTART_BACK_OBSERVER = '重启好了。';
 
 /**
  * 设置卡那四档预设（2026-12-04）。
@@ -133,6 +145,7 @@ export const CANNED_LINES = Object.freeze([
   LONG_HINT_LINE,
   RESTART_NOTICE,
   ...RESTART_BACK_VARIANTS,
+  RESTART_BACK_OBSERVER,
   ...Object.values(PRESET_ANNOUNCE),
   PRESET_REMINDER,
   ...Object.values(MODE_ANNOUNCE),
@@ -211,7 +224,7 @@ const MODE_LINES = new Set(Object.values(MODE_ANNOUNCE).map(bare));
 /** 钉干练档的固定句：事实回执（模式播报、预设、重启前后）。 */
 const PINNED_SHORT = new Set([
   ...MODE_LINES,
-  ...[RESTART_NOTICE, ...RESTART_BACK_VARIANTS].map(bare),
+  ...[RESTART_NOTICE, ...RESTART_BACK_VARIANTS, RESTART_BACK_OBSERVER].map(bare),
   ...[...Object.values(PRESET_ANNOUNCE), PRESET_REMINDER].map(bare),
 ]);
 

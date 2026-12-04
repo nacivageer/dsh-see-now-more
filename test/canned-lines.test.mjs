@@ -10,9 +10,9 @@ import { readFileSync } from 'node:fs';
 
 import {
   ANNOUNCE, ANNOUNCE_REGISTER, CANNED_LINES, LONG_HINT_LINE, NOTIFY_RECENT_MS, NOTIFY_RECENT_ONLY,
-  NOTIFY_VARIANTS, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESTART_BACK_VARIANTS,
-  RESTART_NOTICE, RESULT_KINDS, announceFor, cannedRegister, createRotator, isCannedLine, notifyLine,
-  registersForCanned,
+  NOTIFY_VARIANTS, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESTART_BACK_OBSERVER,
+  RESTART_BACK_VARIANTS, RESTART_NOTICE, RESULT_KINDS, announceFor, cannedRegister, createRotator,
+  isCannedLine, notifyLine, registersForCanned,
 } from '../src/canned-lines.js';
 import { MODE_ANNOUNCE } from '../src/mode-announce.js';
 
@@ -72,6 +72,16 @@ test('重启前后那几句：逐字对得上，进清单，钉干练档', () =>
     assert.equal(cannedRegister(line), 'short', `「${line}」该钉干练档`);
     assert.deepEqual(registersForCanned(line), ['short']);
   }
+});
+
+test('窗按钮回来那句是中性句，不进轮换池，也钉干练档', () => {
+  // 没有发起会话 = 没人被叫停，所以不能说「我继续」（2026-12-04 用户指出）
+  assert.equal(RESTART_BACK_OBSERVER, '重启好了。');
+  assert.ok(!RESTART_BACK_VARIANTS.includes(RESTART_BACK_OBSERVER), '中性句不该混进轮换池');
+  assert.ok(!RESTART_BACK_OBSERVER.includes('继续'), '中性句不能声称「继续」');
+  assert.ok(CANNED_LINES.includes(RESTART_BACK_OBSERVER), '清单里缺中性句 —— 预渲染不会覆盖它');
+  assert.equal(cannedRegister(RESTART_BACK_OBSERVER), 'short');
+  assert.deepEqual(registersForCanned(RESTART_BACK_OBSERVER), ['short']);
 });
 
 test('预设四档与提醒句：逐字对得上，进清单，钉干练档', () => {

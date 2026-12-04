@@ -470,6 +470,37 @@ def clean_env(base=None, poison=POISON_ENV) -> dict:
     return env
 
 
+def short_sid(sid: str) -> str:
+    """`session-1c2d9e54-…` → `1c2d9e54`（只给显示用；比较一律用整串）。"""
+    s = str(sid or "").strip()
+    if s.startswith("session-"):
+        s = s[len("session-"):]
+    return s[:8]
+
+
+def restart_queue_notice(session: str = "", bound: str = "", title: str = "") -> str:
+    """排上重启时窗里那条系统提示。**纯函数**，窗侧只负责把 sid / 绑定 / 标题喂进来。
+
+    要回答三件事（2026-12-04 用户要求）：谁排的、是不是本会话、谁会在重启后拿到
+    带「继续刚才没做完的事」的回执。第三件必须写出来 —— 回执只投发起会话这件事
+    只有这里能被用户看见；窗里那条「已回到 v…」看不出去了哪。
+    """
+    sid = str(session or "").strip()
+    bound = str(bound or "").strip()
+    label = str(title or "").strip()
+    short = short_sid(sid)
+    if not sid:
+        # 理论上不会出现（`queueRestart` 总会带上调用方）；万一没有，别编一个会话出来
+        return ("重启 DSH：收到一条排队的重启，等这一轮跑完就动手；"
+                "没有发起会话，重启后谁都不会被叫醒。")
+    who = f"{label} · {short}" if label else short
+    if bound and sid == bound:
+        return (f"重启 DSH：本会话（{who}）排的队，等这一轮跑完就动手；"
+                "重启后它拿到带「继续刚才没做完的事」的回执，接着做。")
+    return (f"重启 DSH：会话「{who}」排的队，不是本会话；等当前回合跑完就动手。"
+            "重启后它拿到带「继续刚才没做完的事」的回执，本会话不会。")
+
+
 def spawn_app(cmd: list[str], cwd: str, env: dict) -> subprocess.Popen:
     """detached 起 GUI：不带控制台、不跟着窗口退出。"""
     flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP if IS_WIN else 0

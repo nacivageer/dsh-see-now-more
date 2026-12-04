@@ -121,6 +121,25 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="see-restart-"))
     print(f"临时目录：{tmp}")
     try:
+        # --- 0：排队提示文案（纯函数，不动进程、不碰 DSH）----------------------
+        same = hr.restart_queue_notice("session-1c2d9e54-aaaa", "session-1c2d9e54-aaaa", "交接文收尾")
+        other = hr.restart_queue_notice("session-c8c2d4e7-bbbb", "session-1c2d9e54-aaaa", "预设播报")
+        none = hr.restart_queue_notice("", "session-1c2d9e54-aaaa")
+        check("排队提示：本会话标出标题与会话号",
+              "本会话" in same and "1c2d9e54" in same and "交接文收尾" in same, same)
+        check("排队提示：声明回执带「继续刚才没做完的事」",
+              "继续刚才没做完的事" in same and "继续刚才没做完的事" in other)
+        check("排队提示：别的会话标成「不是本会话」，不冒充本会话",
+              "不是本会话" in other and "本会话（" not in other, other)
+        check("排队提示：没有发起会话时不编一个会话出来",
+              "没有发起会话" in none and "1c2d9e54" not in none, none)
+        check("排队提示：没有标题就退回短 id",
+              "c8c2d4e7" in hr.restart_queue_notice("session-c8c2d4e7-cccc", "", ""))
+        check("排队提示：不说「我继续」", "我继续" not in (same + other + none))
+        wsrc = (ROOT / "examples" / "floating-chat" / "window.py").read_text(encoding="utf-8")
+        check("接线：窗的排队提示走 restart_queue_notice", "restart_queue_notice(" in wsrc)
+        check("接线：旧的笼统文案已经不在", "收到会话里的调度请求" not in wsrc)
+
         # --- 1：正常一轮（+ 窗口活下来 + 环境干净） ---------------------------
         old = start_fake(tmp, "1")
         print(f"旧：app {old['appPid']} / host {old['hostPid']} / 窗口 {old.get('survivor')}")

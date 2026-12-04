@@ -10265,6 +10265,24 @@ class LiveGlass:
         append_notice("重启 DSH：开始了（改完插件要让宿主重新组合，这条只能由窗发起）")
         threading.Thread(target=self._restart_worker, name="dsh-restart", daemon=True).start()
 
+    def _restart_queue_notice(self, sid: str, bound: str) -> str:
+        """排上重启时那条系统提示：谁排的、是不是本会话、回执进谁（2026-12-04 用户要求）。
+
+        文案本体在 `host_restart.restart_queue_notice`（纯函数，离线可测、有 check 脚本守）。
+        这里只补「这个会话叫什么」：标题读不到就退回短 id —— 别为了一个标题把提示挡掉。
+        """
+        try:
+            import sys
+            here = str(Path(__file__).resolve().parent)
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import host_restart
+            title = session_title(sid) if sid else ""
+            return host_restart.restart_queue_notice(sid, bound, title)
+        except Exception:
+            # 文案函数读不到（极少数：host_restart 导入失败）也别把这条提示吞掉
+            return "重启 DSH：收到一条排队的重启，等这一轮跑完就重启（会话信息没读到）"
+
     def _watch_restart_requests(self) -> None:
         """轮询模型排的重启请求（`restart.json` 的 `queued`）。
 
@@ -10284,7 +10302,8 @@ class LiveGlass:
                         and not getattr(self, "_restart_running", False)):
                     self._restart_running = True
                     by = str(it.get("by") or "agent")
-                    append_notice("重启 DSH：收到会话里的调度请求，等这一轮跑完就重启")
+                    append_notice(self._restart_queue_notice(
+                        str(it.get("session") or ""), bound_sid_full()))
                     threading.Thread(target=self._restart_worker, args=(by,),
                                      name="dsh-restart", daemon=True).start()
             except FileNotFoundError:
