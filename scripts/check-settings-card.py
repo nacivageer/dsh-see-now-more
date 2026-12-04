@@ -579,6 +579,47 @@ def test_dialog_owner(tmp):
     finally:
         root.destroy()
 
+def test_voice_custom_option(tmp):
+    """自定义声音档：有自定义适配器时菜单多一条，切走再切回能回到原路径（2026-12-04 用户要）。
+
+    实情：`voice.json` 的 `adapter` 是一个不属于三个内置文件的路径 —— 卡片上显示「自定义」，
+    但菜单里原来没有这一项，一旦切成 edge 就回不去。这里验：菜单有这一项、
+    切走时记住路径（`customAdapter`）、切回滞原。
+    """
+    custom = str(ROOT / 'examples' / 'voice-breeze-cli.mjs')
+    vp = tmp / 'voice.json'
+    vp.write_text(json.dumps({'adapter': custom}), encoding='utf-8')
+    root, c, w, st, calls = paint(tmp, None)
+    try:
+        w._voice_menu = True
+        w.__class__._settings_paint(w)
+        opts = [r['value'] for r in st['rows'] if r.get('kind') == 'voiceopt']
+        assert 'custom' in opts, opts
+        # 当前就是自定义：再选一次不改任何东西
+        w._settings_pick_voice('custom')
+        assert json.loads(vp.read_text(encoding='utf-8'))['adapter'] == custom
+        # 切到 edge：把自定义那条记住
+        w._settings_pick_voice('edge')
+        d = json.loads(vp.read_text(encoding='utf-8'))
+        assert Path(d['adapter']).name == 'voice-edge-tts.mjs', d
+        assert d.get('customAdapter') == custom, d
+        # 切回自定义：回到原路径
+        w._settings_pick_voice('custom')
+        d = json.loads(vp.read_text(encoding='utf-8'))
+        assert d['adapter'] == custom, d
+    finally:
+        root.destroy()
+        vp.unlink(missing_ok=True)
+    # 没有自定义适配器时，菜单里不该出现它
+    root, c, w, st, calls = paint(tmp, None)
+    try:
+        w._voice_menu = True
+        w.__class__._settings_paint(w)
+        opts = [r['value'] for r in st['rows'] if r.get('kind') == 'voiceopt']
+        assert 'custom' not in opts, opts
+    finally:
+        root.destroy()
+
 
 def main():
     if tk is None:
@@ -597,6 +638,7 @@ def main():
             test_pointer_row(tmp)
             test_speak_scope_row(tmp)
             test_speak_scope_paid_voice(tmp)
+            test_voice_custom_option(tmp)
             test_mode_announce_hint(tmp)
             test_round_corners_source()
             test_header_style_source()
