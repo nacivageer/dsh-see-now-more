@@ -12,9 +12,9 @@
  *     "voice_short": "voc_…",                 // 对话档（短句）
  *     "voice_long":  "voc_…",                 // 长文档（精炼稿 / 旁白）
  *     "voice_reaction": "voc_…",              // 陪看即时反应
- *     "instructions_short": "像交代进度：句子短，语速略快，句尾收干净，不要拖。",
- *     "instructions_long":  "慢一点，字与字之间留一点气口，句尾放轻，不要念成播报腔。",
- *     "instructions_reaction": "像坐在旁边随口接一句：语气松，情绪跟着内容走，别端着。",
+ *     "instructions_short": "…",              // 语气指令没有默认值，自己写；不写就只靠音色
+ *     "instructions_long":  "…",
+ *     "instructions_reaction": "…",
  *     "binary": "C:/Users/…/Programs/Breeze/bin/breeze.exe"
  *   }
  * }
@@ -55,12 +55,11 @@ import { isCannedLine } from '../src/canned-lines.js';
 
 export const adapterName = 'breeze-cli';
 
-/** 三档的默认语气指令；`options.instructions_*` 覆盖。 */
-export const DEFAULT_INSTRUCTIONS = {
-  short: '像交代进度：句子短，语速略快，句尾收干净，不要拖。',
-  long: '慢一点，字与字之间留一点气口，句尾放轻，不要念成播报腔。',
-  reaction: '像坐在旁边随口接一句：语气松，情绪跟着内容走，别端着，句尾不用收得太干净。',
-};
+/**
+ * 语气指令**不给默认值**（2026-12-04 定）：这是每次说话的口气，属于使用者自己的设定，
+ * 示例代码不该替谁决定。三档都在 `options.instructions_*` 里写；不写就只靠音色本身。
+ */
+export const DEFAULT_INSTRUCTIONS = { short: '', long: '', reaction: '' };
 
 const DEFAULT_LONG_AT = 60;
 /**
