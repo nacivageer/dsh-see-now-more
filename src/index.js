@@ -32,7 +32,7 @@ import { shouldIdleStop } from './idle.js';
 import { isHumanMessage } from './human.js';
 import { windowAlive, windowHidden, setWindowHidden, windowReport, windowLine, openWindow } from './window.js';
 import { registerOpenWindowRoute } from './open-window.js';
-import { writeHostInfo, finishRestart, queueRestart, readRestartState, restartLine, restartWakeText } from './host-info.js';
+import { writeHostInfo, finishRestart, queueRestart, readRestartState, restartAlreadyText, restartLine, restartWakeText } from './host-info.js';
 import { pickRegion, loadRegion, clearRegion, regionText, saveTextRegion, clearTextRegion } from './region.js';
 import { pointAndWait, pointerEnabled } from './pointer.js';
 import { captureCrop, validateCropRegion } from './crop.js';
@@ -3072,7 +3072,7 @@ async function registerAll(ctx) {
         if (noticeLine) void speakFixedLine(noticeLine, 'restart-notice');
         return {
           text: q.already
-            ? `已经排着了（相位 ${q.intent.phase}）：不用重复排。重启结束后回执会自己发进这个会话。`
+            ? restartAlreadyText(q.intent, who)
             : `已排队：这一轮结束后由悬浮窗重启到 v${VERSION}。`
               + (noticeLine ? `已用固定句说过「${noticeLine}」，` : '')
               + '回复里不用再重复。重启完成后回执会自己发进这个会话（不用再调 status 要）。',

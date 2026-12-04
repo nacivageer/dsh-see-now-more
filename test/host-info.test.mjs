@@ -15,8 +15,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-  finishRestart, hostRecord, queueRestart, readJson, readPendingRestart, restartLine, restartNotice,
-  restartWakeText, writeHostInfo,
+  finishRestart, hostRecord, queueRestart, readJson, readPendingRestart, restartAlreadyText, restartLine,
+  restartNotice, restartWakeText, writeHostInfo,
 } from '../src/host-info.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'dsh-host-info-'));
@@ -191,4 +191,19 @@ test('restartWakeText：回执要自己走进会话，并明说不用再查 stat
   assert.match(text, /不用再调 `status`/);
   // 空回执也不能吐一句没主语的话
   assert.match(restartWakeText(''), /重启完成/);
+});
+
+test('restartAlreadyText：并发排队时，第二个会话别把「回执进我」说成自己的', () => {
+  const intent = { phase: 'queued', session: 'session-1c2d9e54-aaaa' };
+  // 自己重复排：回执确实是自己的
+  const mine = restartAlreadyText(intent, 'session-1c2d9e54-aaaa');
+  assert.match(mine, /回执会自己发进这个会话/);
+  // 别人排的：要说清是谁排的、回执不进本会话（2026-12-04 实测第二个会话收到的原话是错的）
+  const others = restartAlreadyText(intent, 'session-51ffa6d6-bbbb');
+  assert.match(others, /1c2d9e54/, '要写明是谁排的');
+  assert.match(others, /不是本会话/);
+  assert.match(others, /回执只进它，本会话不会收到/);
+  assert.ok(!/回执会自己发进这个会话/.test(others), '不能把别人的回执说成自己的');
+  // 相位照实抄，不猜
+  assert.match(restartAlreadyText({ phase: 'waiting-idle', session: 's' }, 's'), /waiting-idle/);
 });
