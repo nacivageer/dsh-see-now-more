@@ -92,6 +92,8 @@ export function announceFor(kind) {
  * announce 那几句各只有一个固定档，多渲染一份就是白花钱。
  */
 export function registersForCanned(text) {
+  const pinned = cannedRegister(text);
+  if (pinned) return [pinned];
   const kind = Object.keys(ANNOUNCE).find((k) => ANNOUNCE[k] === text);
   return kind ? [ANNOUNCE_REGISTER[kind]] : ['short', 'reaction'];
 }
@@ -141,6 +143,22 @@ export function notifyLine(now = Date.now()) {
 /** `【…】` / `〔…〕` 是重读标记，比对前先剥掉（合成时也会剥，两边要一致）。 */
 function norm(text) {
   return String(text ?? '').replace(/[〔【]([^〕】]*)[〕】]/g, '$1').trim();
+}
+
+/** 比档位时连句末标点一起忽略：同一个句子里带不带「。」不该改变谁念。 */
+const bare = (text) => norm(text).replace(/[。！？…!?.]+$/, '');
+
+const MODE_LINES = new Set(Object.values(MODE_ANNOUNCE).map(bare));
+
+/**
+ * 固定句**钉死**的档位（`null` = 没钉，按朗读范围和字数走）。
+ *
+ * 模式播报钉干练档（2026-12-04 实听）：它报的是「你刚切到哪一档」这种事实，
+ * 反应档那句「语气松、别端着」的指令会让它念得发飘、发轻。
+ */
+export function cannedRegister(text) {
+  if (MODE_LINES.has(bare(text))) return 'short';
+  return null;
 }
 
 const CANNED_SET = new Set([...CANNED_LINES, ...Object.values(ANNOUNCE)].map(norm));

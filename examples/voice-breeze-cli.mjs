@@ -51,7 +51,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { isCannedLine } from '../src/canned-lines.js';
+import { cannedRegister, isCannedLine } from '../src/canned-lines.js';
 
 export const adapterName = 'breeze-cli';
 
@@ -131,6 +131,9 @@ export function registerFromOrigin(origin) {
 export function pickRegister(text, { longAt = DEFAULT_LONG_AT, scope = 'off', origin = null } = {}) {
   const forced = registerFromOrigin(origin);
   if (forced) return forced;
+  // 固定句里钉死档位的（模式播报）优先：它报的是事实，不该被反应档的松口气带飘
+  const pinned = cannedRegister(text);
+  if (pinned) return pinned;
   const canned = isCannedLine(text);
   if (canned) return String(scope) === 'full' ? 'short' : 'reaction';
   if (String(scope) === 'reaction') return 'reaction';

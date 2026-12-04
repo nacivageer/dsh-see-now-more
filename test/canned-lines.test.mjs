@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   ANNOUNCE, ANNOUNCE_REGISTER, CANNED_LINES, LONG_HINT_LINE, NOTIFY_RECENT_MS, NOTIFY_RECENT_ONLY,
-  NOTIFY_VARIANTS, RESULT_KINDS, announceFor, createRotator, isCannedLine, notifyLine, registersForCanned,
+  NOTIFY_VARIANTS, RESULT_KINDS, announceFor, cannedRegister, createRotator, isCannedLine, notifyLine, registersForCanned,
 } from '../src/canned-lines.js';
 import { MODE_ANNOUNCE } from '../src/mode-announce.js';
 
@@ -39,9 +39,16 @@ test('announce：每个 kind 都有句子和档位，收尾类走长文档档', 
   assert.equal(announceFor('没这个'), null);
 });
 
+test('模式播报钉干练档，不再跟着朗读范围走', () => {
+  assert.equal(cannedRegister('现在只开了【视觉】'), 'short');
+  assert.equal(cannedRegister('现在只开了视觉。'), 'short');
+  assert.equal(cannedRegister(NOTIFY_VARIANTS[0]), null, '通知句不该钉档');
+  assert.deepEqual(registersForCanned('现在是【视听】都开着'), ['short']);
+});
+
 test('registersForCanned：通知与播报两档，announce 只渲染它自己那档', () => {
   assert.deepEqual(registersForCanned(NOTIFY_VARIANTS[0]), ['short', 'reaction']);
-  assert.deepEqual(registersForCanned('现在只开了【视觉】'), ['short', 'reaction']);
+  assert.deepEqual(registersForCanned('现在只开了【视觉】'), ['short']);
   for (const kind of Object.keys(ANNOUNCE)) {
     assert.deepEqual(registersForCanned(ANNOUNCE[kind]), [ANNOUNCE_REGISTER[kind]]);
   }
