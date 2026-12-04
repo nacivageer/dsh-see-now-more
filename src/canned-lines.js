@@ -29,6 +29,18 @@ export const NOTIFY_VARIANTS = Object.freeze([
   '过来看看【新】消息吧。',
 ]);
 
+/**
+ * 只有「离上一条很近」时才说得通的句子（2026-12-04 Geer 指出）：
+ * `刚刚我又发了…` 里同时有「刚刚」和「又」，隔了两小时再说就是假的。
+ * 间隔超过 `NOTIFY_RECENT_MS` 时这类句子退出候选池。
+ */
+export const NOTIFY_RECENT_ONLY = Object.freeze(new Set([
+  '刚刚我又发了【新】消息。',
+]));
+
+/** 「间隔比较短」的判据：上一条与这一条之间不超过这个毫秒数。 */
+export const NOTIFY_RECENT_MS = 2 * 60_000;
+
 /** 超长消息：信息性，不轮换。 */
 export const LONG_HINT_LINE = '我发了很【长】的一条消息，你暂停看看吧。';
 
@@ -98,7 +110,7 @@ export function createRotator(items, { avoidLast = 2, rng = Math.random } = {}) 
   }
   if (new Set(pool).size !== pool.length) throw new Error('候选句有重复，重复句等于白花一次合成费');
   const recent = [];
-  return function pick() {
+  return function pick(pool = items) {
     const candidates = pool.filter((line) => !recent.includes(line));
     const at = Math.min(candidates.length - 1, Math.floor(rng() * candidates.length));
     const chosen = candidates[Math.max(0, at)];
@@ -109,10 +121,21 @@ export function createRotator(items, { avoidLast = 2, rng = Math.random } = {}) 
 }
 
 const pickNotify = createRotator(NOTIFY_VARIANTS);
+let lastNotifyAt = 0;
 
-/** 这一轮该念哪句新消息提示。 */
-export function notifyLine() {
-  return pickNotify();
+/**
+ * 这一轮该念哪句新消息提示。
+ *
+ * 间隔近（≤ `NOTIFY_RECENT_MS`）时全部候选都可选；隔得久就只剩不带「刚刚 / 又」的句子。
+ * @param {number} [now] 测试注入用
+ */
+export function notifyLine(now = Date.now()) {
+  const gap = lastNotifyAt ? now - lastNotifyAt : Infinity;
+  lastNotifyAt = now;
+  const pool = gap <= NOTIFY_RECENT_MS
+    ? [...NOTIFY_VARIANTS]
+    : NOTIFY_VARIANTS.filter((line) => !NOTIFY_RECENT_ONLY.has(line));
+  return pickNotify(pool);
 }
 
 /** `【…】` / `〔…〕` 是重读标记，比对前先剥掉（合成时也会剥，两边要一致）。 */
