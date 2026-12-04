@@ -11,11 +11,12 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { RESTART_BACK_VARIANTS } from './canned-lines.js';
+import { RESTART_BACK_VARIANTS, RESTART_NOTICE_VARIANTS } from './canned-lines.js';
 import { chatDir } from './chat.js';
 import { RESTART_RECEIPT_MARK } from './host-info.js';
 
 export const RESTART_BACK_FILE = 'restart-back.json';
+export const RESTART_NOTICE_FILE = 'restart-notice.json';
 /** 记住最近几次：三句候选记住两次，下一次必然是剩下那句。 */
 const KEEP = 2;
 
@@ -59,12 +60,34 @@ function readRecent(path) {
  * @returns {string}
  */
 export function pickRestartBack({ dir = chatDir(), rng = Math.random } = {}) {
-  const path = join(dir, RESTART_BACK_FILE);
+  return pickPersisted({ file: RESTART_BACK_FILE, pool: RESTART_BACK_VARIANTS, dir, rng });
+}
+
+/**
+ * 挑一句「排上重启了」。
+ *
+ * 和回来那句同一个理由要落盘：一次排队通常在**上一个宿主进程**里说，下一次又说时
+ * 进程已经换了（`createRotator` 的状态活不过重启）。候选池不重复，也不与上两次重复。
+ *
+ * @param {{dir?: string, rng?: () => number}} [o]
+ * @returns {string}
+ */
+export function pickRestartNotice({ dir = chatDir(), rng = Math.random } = {}) {
+  return pickPersisted({ file: RESTART_NOTICE_FILE, pool: RESTART_NOTICE_VARIANTS, dir, rng });
+}
+
+/**
+ * 落盘轮换的共用实现：读最近两句 → 从没说过的那几句里挑 → 原子写回。
+ *
+ * @param {{file:string, pool:readonly string[], dir:string, rng:() => number}} o
+ */
+function pickPersisted({ file, pool, dir, rng }) {
+  const path = join(dir, file);
   const recent = readRecent(path).slice(-KEEP);
-  const fresh = RESTART_BACK_VARIANTS.filter((line) => !recent.includes(line));
-  const pool = fresh.length ? fresh : [...RESTART_BACK_VARIANTS];
-  const at = Math.min(pool.length - 1, Math.floor(rng() * pool.length));
-  const line = pool[Math.max(0, at)];
+  const fresh = pool.filter((line) => !recent.includes(line));
+  const candidates = fresh.length ? fresh : [...pool];
+  const at = Math.min(candidates.length - 1, Math.floor(rng() * candidates.length));
+  const line = candidates[Math.max(0, at)];
   try {
     mkdirSync(dir, { recursive: true });
     const tmp = `${path}.tmp`;

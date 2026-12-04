@@ -42,6 +42,7 @@ TURN_FILE = "turn-state.json"
 PLUGIN_ERROR = "plugin-error.log"
 #: 宿主活着时预渲染的重启告别（见 `src/restart-bye.js`）；窗杀完旧进程后用 winsound 播
 BYE_FILE = "restart-bye.wav"
+HELLO_FILE = "restart-hello.wav"
 #: 重启前最多等多久让告别缓存跟上当前声音档（秒）。宿主每 2 秒比对一次指纹，
 #: 再算上合成时间；切完档立刻点重启时，这 2–8 秒就是「听到新嗓子」与「听到旧嗓子」的差别。
 BYE_WAIT_SEC = 8.0
@@ -120,6 +121,18 @@ def restart_bye_wav(see: Path | None = None) -> Path | None:
     """宿主预渲染的 wav 在哪；不存在 / 太小就当没有（写了一半的文件不能播）。"""
     try:
         p = Path(see or see_dir()) / BYE_FILE
+        return p if p.is_file() and p.stat().st_size > 1000 else None
+    except OSError:
+        return None
+
+
+def restart_hello_wav(see: Path | None = None) -> Path | None:
+    """「嗯？DSH在重启？」那条 wav 在哪（不是自己发起的重启才播）。
+
+    和告别句同一条缓存规矩：不存在 / 太小就当没有。
+    """
+    try:
+        p = Path(see or see_dir()) / HELLO_FILE
         return p if p.is_file() and p.stat().st_size > 1000 else None
     except OSError:
         return None
