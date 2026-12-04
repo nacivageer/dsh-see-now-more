@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  ANNOUNCE, ANNOUNCE_REGISTER, CANNED_LINES, LONG_HINT_LINE, NOTIFY_VARIANTS, RESULT_KINDS,
-  announceFor, createRotator, isCannedLine, notifyLine, registersForCanned,
+  ANNOUNCE, ANNOUNCE_REGISTER, CANNED_LINES, LONG_HINT_LINE, NOTIFY_RECENT_MS, NOTIFY_RECENT_ONLY,
+  NOTIFY_VARIANTS, RESULT_KINDS, announceFor, createRotator, isCannedLine, notifyLine, registersForCanned,
 } from '../src/canned-lines.js';
 import { MODE_ANNOUNCE } from '../src/mode-announce.js';
 
@@ -98,6 +98,28 @@ test('轮换器可注入 rng（确定性）', () => {
 test('候选不够（< avoidLast + 2）直接报错，不悄悄退化', () => {
   assert.throws(() => createRotator(['a', 'b', 'c'], { avoidLast: 2 }), /候选句不够/);
   assert.throws(() => createRotator(['a', 'a', 'b', 'c'], { avoidLast: 2 }), /重复/);
+});
+
+test('notifyLine 隔得久时不带「刚刚 / 又」的句子', () => {
+  let t = 5_000_000;
+  notifyLine(t);
+  const long = NOTIFY_RECENT_MS + 60_000;
+  for (let i = 0; i < 60; i += 1) {
+    t += long;
+    const got = notifyLine(t);
+    assert.ok(!NOTIFY_RECENT_ONLY.has(got), `隔了${Math.round(long / 60000)}分钟还说「${got}」`);
+  }
+});
+
+test('notifyLine 间隔短时会出现「刚刚我又发了…」这类句子', () => {
+  let t = 9_000_000;
+  notifyLine(t);
+  const seen = new Set();
+  for (let i = 0; i < 80; i += 1) {
+    t += 1000;
+    seen.add(notifyLine(t));
+  }
+  assert.ok([...seen].some((line) => NOTIFY_RECENT_ONLY.has(line)), '短间隔下从未抽到「刚刚」类句子');
 });
 
 test('notifyLine 跑 100 次也不连着复读', () => {
