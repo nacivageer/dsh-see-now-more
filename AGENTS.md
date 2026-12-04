@@ -18,6 +18,12 @@ python scripts/selftest-ui.py     # 悬浮窗的 Win32 不变量；要求窗口�
 端到端点击穿透、IME、pointer 的等待信号——只能真发输入，攒成一批一次做完，
 不要每改一处就抢一次鼠标。
 
+改到**宿主代码**（`src/`、`package.json`、`dsh.plugin.json`）之后，先
+`node scripts/install-dev.mjs` 把副本同步进 profile，再重启 DSH。
+`python scripts/check-restart.py` 的第一条会核副本与源码是否逐字节一致，不一致直接红
+（2026-12-04：改完 `src/` 忘了同步，重启跑的还是旧副本，回执照投、轮换照念，
+现象看起来全对 —— 真机验证等于白做）。
+
 **真发输入（鼠标 / 键盘）之前，先用 `see_now` 的 `say` 发一条语音提醒**：借什么、
 大概几秒、让用户先别碰。共用同一只鼠标，模拟点击 / 拖选会被真人操作打断；不提醒就是
 无声抢鼠标。（规则源：`~/.dsh/memory/profile.md` 的 2026-11-27 [user-stated] 条）
