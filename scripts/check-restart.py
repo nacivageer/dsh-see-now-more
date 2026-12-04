@@ -85,6 +85,49 @@ def wait_for(pred, timeout=20.0, poll=0.1):
     return None
 
 
+def profile_copy_dir() -> Path:
+    home = Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh")
+    profile = os.environ.get("DSH_PROFILE") or "desktop"
+    return home / "profiles" / profile / "node_modules" / "dsh-see-now-more"
+
+
+def check_copy_sync() -> None:
+    """profile 里的副本与源码是不是逐字节一致。
+
+    2026-12-04 踩过：改完 `src/` 忘了 `install-dev`，重启后跑的还是旧副本 —— 回执照投、
+    轮换照念，现象看起来全对，真机验证等于白做。版本号不变时 `install-dev --check`
+    也只会说「版本一致」，挡不住这种。
+
+    没装副本不算失败（可能是刚 clone / 没配 profile），但会明说跳过。
+    """
+    copy = profile_copy_dir()
+    if not copy.is_dir():
+        print(f"SKIP  副本同步：没装（{copy}）", flush=True)
+        return
+    repo = ROOT
+    pairs = [(repo / "package.json", copy / "package.json"),
+             (repo / "dsh.plugin.json", copy / "dsh.plugin.json")]
+    src = repo / "src"
+    for p in sorted(list(src.glob("*.js")) + list(src.glob("*.mjs"))):
+        pairs.append((p, copy / "src" / p.name))
+    bad = []
+    for rp, cp in pairs:
+        try:
+            if not cp.is_file() or rp.read_bytes() != cp.read_bytes():
+                bad.append(str(rp.relative_to(repo)))
+        except OSError as exc:
+            bad.append(f"{rp.relative_to(repo)}（读不了：{exc}）")
+    # 副本里多出来的旧文件也算不一致：删掉的文件会继续被 require 到
+    extra = []
+    csrc = copy / "src"
+    if csrc.is_dir():
+        keep = {p.name for p in src.glob("*.js")} | {p.name for p in src.glob("*.mjs")}
+        extra = [f"src/{p.name}" for p in csrc.iterdir() if p.is_file() and p.name not in keep]
+    check("副本同步：源码与 profile 逐字节一致", not bad and not extra,
+          "不一致：" + "、".join(bad + extra) + "（先 node scripts/install-dev.mjs 再重启）"
+          if (bad or extra) else "")
+
+
 def read_host(see: Path) -> dict:
     try:
         return json.loads((see / "host.json").read_text(encoding="utf-8"))
@@ -121,7 +164,10 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="see-restart-"))
     print(f"临时目录：{tmp}")
     try:
-        # --- 0：排队提示文案（纯函数，不动进程、不碰 DSH）----------------------
+        # --- 0：副本同步（真机验证前的闸；改完 src/ 没 install-dev 就红）--------
+        check_copy_sync()
+
+        # --- 0.1：排队提示文案（纯函数，不动进程、不碰 DSH）----------------------
         same = hr.restart_queue_notice("session-1c2d9e54-aaaa", "session-1c2d9e54-aaaa", "交接文收尾")
         other = hr.restart_queue_notice("session-c8c2d4e7-bbbb", "session-1c2d9e54-aaaa", "预设播报")
         none = hr.restart_queue_notice("", "session-1c2d9e54-aaaa")
