@@ -1,24 +1,49 @@
 /**
- * canned-lines.test.mjs — 预渲染清单和源码里的文案不许漂移。
+ * canned-lines.test.mjs — 预渲染清单与源码里的文案不许漂移，轮换器不许连着复读。
  *
- * `scripts/prerender-voice-lines.mjs` 把固定播报（新消息提示 / 超长提示 / 四档模式播报）
- * 提前合成进缓存。文案一旦在 `src/index.js` 里改了而清单没跟，缓存就永远命中不了——
- * 不报错，只是悄悄每次重新花钱。这条守卫就是那道门。
+ * `scripts/prerender-voice-lines.mjs` 把固定播报提前合成进缓存。文案一旦改了而清单没跟，
+ * 缓存就永远命中不了——不报错，只是悄悄每次重新花钱。这条守卫就是那道门。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { CANNED_LINES, NOTIFY_LINES, isCannedLine } from '../src/canned-lines.js';
+import {
+  ANNOUNCE, ANNOUNCE_REGISTER, CANNED_LINES, LONG_HINT_LINE, NOTIFY_VARIANTS, RESULT_KINDS,
+  announceFor, createRotator, isCannedLine, notifyLine, registersForCanned,
+} from '../src/canned-lines.js';
 import { MODE_ANNOUNCE } from '../src/mode-announce.js';
 
-test('index.js 里硬编码的两句提示还在清单里', () => {
+test('index.js 用的是清单里的常量，没有第二份硬编码文案', () => {
   const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-  for (const line of NOTIFY_LINES) {
-    assert.ok(
-      src.includes(line),
-      `src/index.js 里找不到「${line}」：文案改了就把 src/canned-lines.js 的 NOTIFY_LINES 一起改`,
-    );
+  assert.match(src, /import \{[^}]*notifyLine[^}]*\} from '\.\/canned-lines\.js'/, '没导入 notifyLine');
+  assert.match(src, /payload = notifyLine\(\)/, 'notify 档没走轮换器');
+  assert.match(src, /LONG_HINT_LINE/, '超长提示没接常量');
+  assert.match(src, /action === 'announce'/, 'announce 动作没有分支');
+  assert.ok(!src.includes('我发了【新】消息。'), 'index.js 里又出现了硬编码的原句');
+});
+
+test('announce：每个 kind 都有句子和档位，收尾类走长文档档', () => {
+  const kinds = Object.keys(ANNOUNCE);
+  assert.ok(kinds.length >= 7, `kind 只有 ${kinds.length} 个`);
+  for (const kind of kinds) {
+    assert.ok(ANNOUNCE[kind].length > 0, `${kind} 没有句子`);
+    assert.match(ANNOUNCE_REGISTER[kind], /^(short|long|reaction)$/, `${kind} 的档位不合法`);
+  }
+  // 好消息用干练，坏消息和带遗留的收尾用诚恳（慢、有重量）
+  assert.equal(ANNOUNCE_REGISTER.done, 'short');
+  for (const kind of ['partial', 'failed']) {
+    assert.equal(ANNOUNCE_REGISTER[kind], 'long', `${kind} 该用诚恳档`);
+  }
+  assert.equal(announceFor('progress'), ANNOUNCE.progress);
+  assert.equal(announceFor('没这个'), null);
+});
+
+test('registersForCanned：通知与播报两档，announce 只渲染它自己那档', () => {
+  assert.deepEqual(registersForCanned(NOTIFY_VARIANTS[0]), ['short', 'reaction']);
+  assert.deepEqual(registersForCanned('现在只开了【视觉】'), ['short', 'reaction']);
+  for (const kind of Object.keys(ANNOUNCE)) {
+    assert.deepEqual(registersForCanned(ANNOUNCE[kind]), [ANNOUNCE_REGISTER[kind]]);
   }
 });
 
@@ -26,13 +51,65 @@ test('四档模式播报一条不少地进了清单', () => {
   for (const line of Object.values(MODE_ANNOUNCE)) {
     assert.ok(CANNED_LINES.includes(line), `清单缺了模式播报「${line}」`);
   }
+  assert.ok(CANNED_LINES.includes(LONG_HINT_LINE));
 });
 
 test('清单里没有重复句（重复 = 白花一次合成费）', () => {
   const seen = new Set();
-  for (const line of CANNED_LINES) {
+  for (const line of [...CANNED_LINES, ...Object.values(ANNOUNCE)]) {
     assert.ok(!seen.has(line), `重复的固定句：${line}`);
     seen.add(line);
+  }
+});
+
+test('新消息提示至少留 4 种变体', () => {
+  assert.ok(NOTIFY_VARIANTS.length >= 4, `只有 ${NOTIFY_VARIANTS.length} 种`);
+});
+
+test('轮换器保证不与上两次重复', () => {
+  const pick = createRotator(['a', 'b', 'c', 'd'], { avoidLast: 2 });
+  let prev = '';
+  let prev2 = '';
+  for (let i = 0; i < 200; i += 1) {
+    const got = pick();
+    assert.notEqual(got, prev, `第 ${i} 次撞了上一次`);
+    assert.notEqual(got, prev2, `第 ${i} 次撞了上上次`);
+    prev2 = prev;
+    prev = got;
+  }
+});
+
+test('轮换器的池子始终留足 4 句可选', () => {
+  const items = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const seen = new Set();
+  const pick = createRotator(items, { avoidLast: 2 });
+  for (let i = 0; i < 50; i += 1) seen.add(pick());
+  assert.equal(seen.size, items.length, '50 次应当覆盖全部候选');
+});
+
+test('轮换器可注入 rng（确定性）', () => {
+  const seq = [0, 0.9, 0.4, 0.7];
+  let i = 0;
+  const pick = createRotator(['a', 'b', 'c', 'd'], { avoidLast: 2, rng: () => seq[(i += 1) % seq.length] });
+  const out = [pick(), pick(), pick(), pick()];
+  assert.equal(new Set(out).size >= 2, true);
+});
+
+test('候选不够（< avoidLast + 2）直接报错，不悄悄退化', () => {
+  assert.throws(() => createRotator(['a', 'b', 'c'], { avoidLast: 2 }), /候选句不够/);
+  assert.throws(() => createRotator(['a', 'a', 'b', 'c'], { avoidLast: 2 }), /重复/);
+});
+
+test('notifyLine 跑 100 次也不连着复读', () => {
+  let prev = '';
+  let prev2 = '';
+  for (let i = 0; i < 100; i += 1) {
+    const got = notifyLine();
+    assert.ok(NOTIFY_VARIANTS.includes(got), `冒出了清单外的句子：${got}`);
+    assert.notEqual(got, prev);
+    assert.notEqual(got, prev2);
+    prev2 = prev;
+    prev = got;
   }
 });
 

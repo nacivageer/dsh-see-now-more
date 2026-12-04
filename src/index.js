@@ -20,6 +20,7 @@ import { ensureRestartBye, restartByeLine } from './restart-bye.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
 import { condenseForSpeech } from './condense.js';
 import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
+import { ANNOUNCE_REGISTER, LONG_HINT_LINE, RESULT_KINDS, announceFor, notifyLine } from './canned-lines.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
@@ -938,14 +939,15 @@ async function registerAll(ctx) {
     const scope = speakScopeNow();
     if (scope === 'off') return;
     let payload = '';
-    if (scope === 'notify') payload = '我发了【新】消息。';
+    // 「只提示新消息」是最高频的一句：一组变体轮换，且不与上两次重复（2026-12-04）
+    if (scope === 'notify') payload = notifyLine();
     else if (scope === 'reaction') {
       if (!loopActiveNow()) return;
       const body = String(text ?? '');
       // 长消息（比如把攻略整篇搬过来）不念正文，改成一句提醒 —— 半自动滑到"仅提示"，
       // 但不放弃"陪看时有声"这条线（2026-11-20 用户定）。
       // 「长」加 `【】` 是语音重读标记（2026-11-20 定），气泡里显示为方括号。
-      payload = body.length > 200 ? '我发了很【长】的一条消息，你暂停看看吧。' : body;
+      payload = body.length > 200 ? LONG_HINT_LINE : body;
     } else if (scope === 'full') {
       // 按内容挑，不按长度截断：挑不出来（或省不下几个字）就照念原文。
       // 付费音色（DeepSeek 官方）以前是防呆位、只念前 200 字；2026-12-04 起也走精炼 ——
@@ -2973,6 +2975,23 @@ async function registerAll(ctx) {
             : `已排队：这一轮结束后由悬浮窗重启到 v${VERSION}。重启完成后回执会自己发进这个会话（不用再调 status 要）。`,
           meta: { action, queued: true, already: Boolean(q.already), phase: q.intent.phase, at: q.intent.at },
         };
+      }
+
+      if (action === 'announce') {
+        // 由 agent 在合适的时候主动播一句预渲染好的固定句：插件不猜时间、不猜关键词。
+        const kind = String(args.kind ?? '').trim();
+        const line = announceFor(kind);
+        if (!line) {
+          return { text: `announce 的 kind 不认识：${kind || '(空)'}；可用：progress / blocked / help / done / partial / failed / ask` };
+        }
+        const scope = speakScopeNow();
+        if (scope === 'off') return { text: `朗读范围是「关」，这句没有出声（只念 say）：${line}` };
+        if (RESULT_KINDS.includes(kind) && scope === 'full') {
+          return { text: `精炼档会念回复，收尾播报跳过（免得同一件事说两遍）：${line}` };
+        }
+        const register = ANNOUNCE_REGISTER[kind];
+        try { emitSpeech({ text: line, state: 'due', origin: `announce:${register}` }); } catch { /* 出声失败不影响返回 */ }
+        return { text: `已播报（${kind} · ${register} 档）：${line}` };
       }
 
       if (action === 'status') {

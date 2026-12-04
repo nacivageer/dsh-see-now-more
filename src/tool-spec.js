@@ -36,6 +36,9 @@ export const DEFAULT_BLOCK_SEC = 300;
 /** 工具名。注册日志、报错文案、测试都从这里取，别各处再写一遍字符串。 */
 export const TOOL_NAME = 'see_now';
 
+import { ANNOUNCE } from './canned-lines.js';
+
+
 /**
  * `action` 的全部取值。
  *
@@ -46,7 +49,7 @@ export const TOOL_NAME = 'see_now';
  */
 export const ACTION_VALUES = Object.freeze([
   'watch', 'peek', 'listen', 'lift', 'start', 'stop', 'status', 'window', 'region', 'crop', 'bloodbar', 'pointer',
-  'restart', 'repeat',
+  'restart', 'repeat', 'announce',
 ]);
 
 export function seeNowToolSpec() {
@@ -97,7 +100,17 @@ export function seeNowToolSpec() {
           + '- `repeat` — 用户说「把前面的话全部读出来 / 我现在不方便看原文」时用：重读最近一条'
           + '**被精炼掉**的长文全文（不是最近一条回复）。`rounds` 1 = 最近一条被精炼的，2 = 再往前。'
           + '会在这一轮结束后接在你的确认后面念。\n'
-          + '- `restart` — 排一次 DSH 重启（改完插件用）：只排队，回执见下一次 `status`。',
+          + '- `restart` — 排一次 DSH 重启（改完插件用）：只排队，回执见下一次 `status`。\n'
+          + '- `announce` — 用预渲染好的固定句播一句：配 `kind`（progress / blocked / help / done / '
+          + 'partial / failed / ask）。**什么时候说由你判断**：卡住、有进展、要用户配合、收尾、要追问的时候；'
+          + '不占合成时间，也不扣费（那几句提前渲染好了）。精炼档下 done / partial / failed 会被跳过，'
+          + '因为回复本身就会被念。',
+      },
+      kind: {
+        type: 'string',
+        enum: [...Object.keys(ANNOUNCE)],
+        description: 'With `action:"announce"`: 播哪一句。progress 有进展 / blocked 卡住 / help 要配合 / '
+          + 'done 做完了 / partial 有遗留 / failed 搞砸了 / ask 要追问。',
       },
       say: {
         type: 'string',
