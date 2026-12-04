@@ -20,7 +20,8 @@ import { ensureRestartBye, restartByeLine } from './restart-bye.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
 import { condenseForSpeech } from './condense.js';
 import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
-import { ANNOUNCE_REGISTER, LONG_HINT_LINE, RESULT_KINDS, announceFor, notifyLine } from './canned-lines.js';
+import { ANNOUNCE_REGISTER, LONG_HINT_LINE, RESULT_KINDS, RESTART_NOTICE, announceFor, notifyLine } from './canned-lines.js';
+import { isRestartReceiptEvent, pickRestartBack } from './restart-lines.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
@@ -1094,6 +1095,18 @@ async function registerAll(ctx) {
     } catch { /* 记录失败绝不能影响会话本身 */ }
   };
   /**
+   * 等「重启回执真的进了模型这一轮」再说「我回来了。」（2026-12-04 用户口径）。
+   *
+   * 宿主写回执、`wakeSession` flush 都发生在插件启动那一刻（2026-12-04 实测 15:59:00）；
+   * 模型这一轮到 15:59:07 才起、回执 15:59:09 才拼进请求 —— 早说就落在窗和历史还没加载完
+   * 的空白里（用户当场指出「语音出现得有点早」）。所以这里只登记「哪条消息是回执」，
+   * 等它自己的 `user/message` 事件到了再挑一句说。
+   */
+  let pendingRestartBack = null;
+  /** 等多久还没等到回执事件就放弃：叫醒失败 / 回执投丢了时，不留一个永远挂着的状态。 */
+  const RESTART_BACK_TTL_MS = 120_000;
+
+  /**
    * 正在跑的常驻循环（同一时刻只有一个）。
    *
    * **声明必须放在 `session/event` 钩子之前**：钩子体里要用它判断「用户是不是在跟
@@ -1106,6 +1119,22 @@ async function registerAll(ctx) {
         const id = session?.header?.id ?? session?.id;
         // 回合状态对**所有会话**都记（回顾窗要看历史会话的状态），所以放在绑定过滤之前
         try { recordTurn(id, event); } catch { /* 记不住不影响会话 */ }
+        /**
+         * 回执那条消息**真的进到模型这一轮**时才说「我回来了。」（2026-12-04）。
+         *
+         * 判定在 `isRestartReceiptEvent`（消息 id 优先、文字标记兜底）。必须放在下面
+         * 绑定会话过滤之前：回执投给的是**排重启的那个会话**，不一定是窗绑的那个。
+         */
+        if (pendingRestartBack && id && (!pendingRestartBack.sid || id === pendingRestartBack.sid)) {
+          if (Date.now() - pendingRestartBack.at > RESTART_BACK_TTL_MS) {
+            pendingRestartBack = null;
+          } else if (isRestartReceiptEvent(event, pendingRestartBack)) {
+            pendingRestartBack = null;
+            if (speakScopeNow() !== 'off') {
+              void speakFixedLine(pickRestartBack({ dir: chatDir() }), 'restart-back');
+            }
+          }
+        }
         /**
          * `repeat` 排在回合结束再念：模型自己的确认（如果有）已经先出声，这时再接全文，
          * 顺序才是「好，我完整念一遍」→ 全文。立刻念会出现「全文念完了才听到『好』」。
@@ -1262,6 +1291,25 @@ async function registerAll(ctx) {
     try { await ensureConfiguredVoice({ log }); } catch { /* 没声音不影响切档 */ }
     try { emitSpeech({ text, state: 'due', origin: 'mode' }); } catch { /* 同上 */ }
   };
+
+  /**
+   * 重启前后那两句固定话（2026-12-04）。文案在 `canned-lines.js`，预渲染过，念出来不花钱。
+   *
+   * **只出声、不写气泡**：和模式播报同一口径 —— 这是操作回执，不是聊天内容；窗里已经有
+   * 「重启 DSH：收到会话里的调度请求…」和「已回到 v…」两条系统提示负责看得见的部分。
+   *
+   * 朗读范围「关」时不念：那是用户明确说过的「不要声音」。念之前按 `voice.json` 重挂一次，
+   * 和 `announceMode` 同一刀 —— 刚在设置卡换过声音档时，旧适配器还在。
+   *
+   * **为什么是函数声明而不是 `const`**：`session/event` 钩子（声明在上面）里要调它；
+   * 声明提升能让钩子一注册就安全引用，不靠「事件一定晚于这一行才来」的运气。
+   */
+  async function speakFixedLine(text, origin) {
+    if (speakScopeNow() === 'off') return;
+    try { await syncProviderCredential(); } catch { /* 读不到 key 就用现有环境 */ }
+    try { await ensureConfiguredVoice({ log }); } catch { /* 没声音不影响提示 */ }
+    try { emitSpeech({ text, state: 'due', origin }); } catch { /* 出声失败不影响主流程 */ }
+  }
 
   /**
    * 把一档模式**真的做出来**（2026-11-19 用户要求：设置页要能"一眼开始看"）。
@@ -2969,10 +3017,19 @@ async function registerAll(ctx) {
         // 退回来用绑定会话，别把回执投给另一个会话
         const who = String(run?.agent?.id || boundSessionNow() || '') || null;
         const q = queueRestart({ dir: chatDir(), by: 'agent', session: who, version: VERSION });
+        /**
+         * 排上之后**替模型说一句**「稍等，我把dsh重启一下。」（2026-12-04，固定句）。
+         *
+         * 为什么不让模型自己说：这一轮结束窗就动手，模型没有第二次开口的机会；固定句
+         * 预渲染过、零成本，也不必让每个会话把这句话各写一遍。只在第一次排上时说 ——
+         * 重复排同一件事不该重复念。
+         */
+        if (!q.already) void speakFixedLine(RESTART_NOTICE, 'restart-notice');
         return {
           text: q.already
             ? `已经排着了（相位 ${q.intent.phase}）：不用重复排。重启结束后回执会自己发进这个会话。`
-            : `已排队：这一轮结束后由悬浮窗重启到 v${VERSION}。重启完成后回执会自己发进这个会话（不用再调 status 要）。`,
+            : `已排队：这一轮结束后由悬浮窗重启到 v${VERSION}。已用固定句说过「${RESTART_NOTICE}」，`
+              + '回复里不用再重复。重启完成后回执会自己发进这个会话（不用再调 status 要）。',
           meta: { action, queued: true, already: Boolean(q.already), phase: q.intent.phase, at: q.intent.at },
         };
       }
@@ -3164,6 +3221,14 @@ async function registerAll(ctx) {
               sessionId: sid, text: restartWakeText(back.text), sourceKind: 'see-now',
             });
             log(w?.ok ? `回执已送进会话 ${sid}（${w.via}）` : `回执送不进会话：${w?.reason ?? '?'}`);
+            /**
+             * flush 成功 ≠ 模型收到：回执还在收件箱里，要等这一轮起来才拼进请求
+             * （2026-12-04 实测：flush 15:59:00 → turn/start 15:59:07 → 回执进请求 15:59:09）。
+             * 所以这里只登记，等回执消息自己的 `user/message` 事件（见 `session/event` 钩子）。
+             */
+            if (w?.ok) {
+              pendingRestartBack = { sid, messageId: w.messageId ?? '', at: Date.now() };
+            }
           } catch (e) {
             log(`回执送进会话出错：${e?.message ?? e}`);
           }
