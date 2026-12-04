@@ -33,6 +33,19 @@ test('textForTts 不动正文里的方括号内容（只去掉括号本身）', 
   assert.equal(textForTts('看【原文】吧'), '看原文吧。');
 });
 
+test('【…】里的词翻成重读指令，其余不受影响', async () => {
+  const { emphasisWords, instructionsWithEmphasis } = await import('../examples/voice-breeze-cli.mjs');
+  assert.deepEqual(emphasisWords('现在只开了【视觉】'), ['视觉']);
+  assert.deepEqual(emphasisWords('现在【视觉】和【听觉】都开了。'), ['视觉', '听觉']);
+  assert.deepEqual(emphasisWords('现在只开了【听觉】，会【黑听抬头】'), ['听觉', '黑听抬头']);
+  assert.deepEqual(emphasisWords('没有标记的句子'), []);
+  assert.equal(
+    instructionsWithEmphasis('基础指令。', '现在只开了【视觉】'),
+    '基础指令。 重读「视觉」，其余保持平稳。',
+  );
+  assert.equal(instructionsWithEmphasis('', '没有标记的句子'), '');
+});
+
 test('announce 的 origin 直接指定档位，别的不受影响', async () => {
   const { registerFromOrigin } = await import('../examples/voice-breeze-cli.mjs');
   assert.equal(registerFromOrigin('announce:long'), 'long');

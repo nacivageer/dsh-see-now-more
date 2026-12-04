@@ -225,15 +225,40 @@ function resolveConfig(options = {}) {
   };
 }
 
+/**
+ * `【…】` / `〔…〕` 里圈的是**要重读的词**（DSH 的语音标记约定）。
+ *
+ * Breeze 不走 SSML，标记剥掉就等于没强调（2026-12-04 实听：「现在只开了【视觉】」
+ * 念得和「视觉」两个字一样平）。所以把圈出来的词翻成一句语气指令交给合成。
+ */
+export function emphasisWords(text) {
+  const out = [];
+  String(text ?? '').replace(/[〔【]([^〕】]*)[〕】]/g, (m, inner) => {
+    const word = String(inner).trim();
+    if (word) out.push(word);
+    return m;
+  });
+  return out;
+}
+
+/** 基础指令 + 重读提示；没有标记时原样返回。 */
+export function instructionsWithEmphasis(base, text) {
+  const words = emphasisWords(text);
+  if (!words.length) return base || '';
+  const hint = `重读「${words.join('」「')}」，其余保持平稳。`;
+  return base ? `${base} ${hint}` : hint;
+}
+
 /** 配一次就为所有调用点算好：这一句用哪把嗓子、什么指令、缓存在哪。 */
-function planFor(text, cfg, scope = 'off', forced = null) {
-  const reg = forced || pickRegister(text, { longAt: cfg.longAt, scope });
+function planFor(rawText, cfg, scope = 'off', forced = null) {
+  const text = textForTts(rawText).trim();
+  const reg = forced || pickRegister(rawText, { longAt: cfg.longAt, scope });
   const voice = reg === 'long' ? cfg.voiceLong
     : reg === 'reaction' ? cfg.voiceReaction
       : cfg.voiceShort;
-  const ins = cfg.instructions[reg] || '';
+  const ins = instructionsWithEmphasis(cfg.instructions[reg] || '', rawText);
   const key = cacheKey({ voice, instructions: ins, text });
-  return { reg, voice, ins, file: join(cfg.cacheDir, `${key}.mp3`) };
+  return { text, reg, voice, ins, file: join(cfg.cacheDir, `${key}.mp3`) };
 }
 
 /** 真的调一次 CLI 写文件。失败返回 false（调用方决定报什么）。 */
@@ -292,9 +317,10 @@ export async function attach(api, options = {}) {
 
   /** 合成（或命中缓存）；返回 {file, cached} / {skipped}。 */
   async function synth(ev) {
-    const text = textForTts(ev.text).trim();
-    if (!text) return { skipped: 'empty' };
-    const plan = planFor(text, cfg, cfg.scope || readSpeakScope(), registerFromOrigin(ev.origin));
+    if (!textForTts(ev.text).trim()) return { skipped: 'empty' };
+    const raw = String(ev.text ?? '');
+    const plan = planFor(raw, cfg, cfg.scope || readSpeakScope(), registerFromOrigin(ev.origin));
+    const text = plan.text;
     if (existsSync(plan.file)) return { ...plan, cached: true };
 
     const used = readBudget(budgetPath(), todayKey());
@@ -406,14 +432,22 @@ export async function prerender(texts, { options = {}, budget = true, registers 
 
   const regs = Array.isArray(registers) && registers.length ? registers : ['short', 'reaction'];
   const report = { rendered: 0, cached: 0, failed: [], chars: 0 };
-  // `【…】` 是重读标记，剥完同一句只买一次；用 Set 顺手去重
-  const unique = [...new Set((texts ?? []).map((t) => textForTts(t).trim()).filter(Boolean))];
+  // 按「剥完标记的正文」去重，但**保留原文**：`【…】` 里的重读词要翻译成语气指令
+  const seen = new Set();
+  const unique = [];
+  for (const t of texts ?? []) {
+    const stripped = textForTts(t).trim();
+    if (!stripped || seen.has(stripped)) continue;
+    seen.add(stripped);
+    unique.push(String(t));
+  }
   const budgetFile = join(cfg.cacheDir, `budget-${todayKey()}.json`);
   let used = readBudget(budgetFile, todayKey());
 
-  for (const text of unique) {
+  for (const raw of unique) {
     for (const reg of regs) {
-      const plan = planFor(text, cfg, 'off', reg);
+      const plan = planFor(raw, cfg, 'off', reg);
+      const text = plan.text;
       if (existsSync(plan.file)) { report.cached += 1; continue; }
       if (budget && cfg.dailyChars > 0 && used + text.length > cfg.dailyChars) { report.failed.push(`${reg}: ${text}`); continue; }
       const ok = await runSynth({

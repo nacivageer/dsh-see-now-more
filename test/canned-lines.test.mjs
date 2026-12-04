@@ -43,7 +43,7 @@ test('模式播报钉干练档，不再跟着朗读范围走', () => {
   assert.equal(cannedRegister('现在只开了【视觉】'), 'short');
   assert.equal(cannedRegister('现在只开了视觉。'), 'short');
   assert.equal(cannedRegister(NOTIFY_VARIANTS[0]), null, '通知句不该钉档');
-  assert.deepEqual(registersForCanned('现在是【视听】都开着'), ['short']);
+  assert.deepEqual(registersForCanned('现在【视觉】和【听觉】都开了。'), ['short']);
 });
 
 test('registersForCanned：通知与播报两档，announce 只渲染它自己那档', () => {
@@ -145,7 +145,7 @@ test('notifyLine 跑 100 次也不连着复读', () => {
 test('isCannedLine 认得出带重读标记的同一句', () => {
   assert.equal(isCannedLine('我发了【新】消息。'), true);
   assert.equal(isCannedLine('我发了新消息。'), true);
-  assert.equal(isCannedLine('现在是〔视听〕都开着'), true);
+  assert.equal(isCannedLine('现在〔视觉〕和〔听觉〕都开了。'), true);
   assert.equal(isCannedLine('我发了新消息'), false, '少个句号就不是同一句了');
   assert.equal(isCannedLine('这句是我随手写的'), false);
   assert.equal(isCannedLine(''), false);
