@@ -381,12 +381,15 @@ Breeze 那档要先用官方 CLI 登录（`breeze login`），音色取自账号
     "voice_short": "voc_…",
     "voice_long": "voc_…",
     "voice_reaction": "voc_…",
-    "instructions_short": "像交代进度：句子短，语速略快，句尾收干净，不要拖。",
-    "instructions_long": "慢一点，字与字之间留一点气口，句尾放轻，不要念成播报腔。",
-    "instructions_reaction": "像坐在旁边随口接一句：语气松，情绪跟着内容走，别端着。"
+    "instructions_short": "…",
+    "instructions_long": "…",
+    "instructions_reaction": "…"
   }
 }
 ```
+
+语气指令**没有默认值**：它是每次说话的口气，属于使用者自己的设定，示例代码不替谁决定。
+不填就只靠音色本身；填法见 [BreezeBlue 的 instruction 指南](https://docs.breezeblue.ai/cli/reference/tts)。
 
 三档：**对话**（短句、`say`、新消息提示）、**长文**（超过 `longAt` 默认 60 字的精炼稿 / 旁白）、
 **反应**（`speakScope` 是 `reaction` 时整段都用它 —— 即时反应要的是「人在旁边接一句」，
