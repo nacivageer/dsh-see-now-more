@@ -620,6 +620,25 @@ def test_voice_custom_option(tmp):
     finally:
         root.destroy()
 
+def test_restart_cue_scope():
+    """重启那两条窗播 wav 也要受朗读范围「关」控制（2026-12-04 用户定）。
+
+    这两条不走 speakFixedLine（声音层已经死了），所以阀门要在窗侧自己守一遍。
+    """
+    sys.path.insert(0, str(ROOT / 'examples' / 'floating-chat'))
+    from window import LiveGlass
+    ok = LiveGlass._restart_cue_scope_ok
+    assert ok({'speakScope': 'notify'}) is True
+    assert ok({'speakScope': 'reaction'}) is True
+    assert ok({'speakScope': 'full'}) is True
+    assert ok({'speakScope': 'off'}) is False, '关了还响'
+    assert ok({}) is False, '缺省按关（和宿主一致）'
+    assert ok(None) is False
+    src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+    i = src.index('def _say_restart_cue')
+    j = src.index('def _restart_cue_scope_ok')
+    assert '_restart_cue_scope_ok(cfg)' in src[i:j], '播报前没判朗读范围'
+
 
 def main():
     if tk is None:
@@ -639,6 +658,7 @@ def main():
             test_speak_scope_row(tmp)
             test_speak_scope_paid_voice(tmp)
             test_voice_custom_option(tmp)
+            test_restart_cue_scope()
             test_mode_announce_hint(tmp)
             test_round_corners_source()
             test_header_style_source()

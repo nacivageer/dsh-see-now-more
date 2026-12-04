@@ -10375,6 +10375,9 @@ class LiveGlass:
         **为什么由窗播**：它不在 DSH 进程树里，宿主这一刀下去正在念的那句已经断了；
         wav 是宿主活着时按当前声音档预渲染的（`restart-bye.wav` / `restart-hello.wav`），
         音色一致、零延迟。播放走 winsound，异步、不挡重启；缓存不在 / 用户关掉播报就静默。
+
+        **两个开关都要过**（2026-12-04 补）：朗读范围是「关」时不响（用户明确说过不要声音，
+        这条 wav 也是声音）；`restartBye` 空 / null 时也不响。
         """
         try:
             import sys
@@ -10382,7 +10385,10 @@ class LiveGlass:
             if here not in sys.path:
                 sys.path.insert(0, here)
             import host_restart
-            if not host_restart.restart_bye_enabled(self._settings_read()):
+            cfg = self._settings_read()
+            if not self._restart_cue_scope_ok(cfg):
+                return
+            if not host_restart.restart_bye_enabled(cfg):
                 return
             wav = (host_restart.restart_hello_wav() if kind == "hello"
                    else host_restart.restart_bye_wav())
@@ -10395,6 +10401,13 @@ class LiveGlass:
             )
         except Exception:
             pass   # 一句提示不值得把重启流程搅乱
+
+    @staticmethod
+    def _restart_cue_scope_ok(cfg) -> bool:
+        """朗读范围是不是允许出声（`speakScope` 缺省按「关」，和宿主的判定一致）。"""
+        if not isinstance(cfg, dict):
+            return False
+        return str(cfg.get("speakScope") or "off") != "off"
 
     def _say_restart_bye(self) -> None:
         """兼容旧名：仍按告别句播。"""
