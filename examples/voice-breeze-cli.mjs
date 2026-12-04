@@ -403,18 +403,25 @@ export async function prerender(texts, { options = {}, budget = true, registers 
 
 /**
  * 预渲染到文件（重启告别用）：合成后转成 **PCM 24 kHz 单声道**（窗用 `winsound` 播，只认 PCM）。
- * 不播放。和日常朗读共用音色与指令，但不走缓存目录 —— 它有自己的指纹缓存（`restart-bye.js`）。
+ * 不播放。念法和固定播报同一条规则：**精炼档用对话档，其余范围用反应档** —— 精炼整段都在
+ * 交代进度，告别句跟着收；平时是「在旁边接一句」。
+ *
+ * 换范围要重渲染：这件事由宿主的指纹负责（`src/restart-bye.js` 的指纹带念法变体）。
  */
 export async function render(text, { out, options = {} } = {}) {
   const cfg = resolveConfig(options);
   if (!cfg.voiceShort) return { ok: false, reason: '没有音色（options.voice_short）' };
   const body = textForTts(text).trim();
   if (!body) return { ok: false, reason: '空台词' };
+  const scope = cfg.scope || readSpeakScope();
+  const reg = scope === 'full' ? 'short' : 'reaction';
+  const voice = reg === 'reaction' ? cfg.voiceReaction : cfg.voiceShort;
+  const ins = cfg.instructions[reg] || '';
   const raw = `${out}.raw.mp3`;
   try {
-    const r = spawnSync(cfg.binary, ['tts', '--text', body, '--voice', cfg.voiceShort,
+    const r = spawnSync(cfg.binary, ['tts', '--text', body, '--voice', voice,
       '--format', 'mp3', '-o', raw, '--no-play', '--output', 'json', '--non-interactive',
-      '--timeout', '60s', ...(cfg.instructions.short ? ['--instructions', cfg.instructions.short] : [])],
+      '--timeout', '60s', ...(ins ? ['--instructions', ins] : [])],
     { timeout: SYNTH_TIMEOUT_MS, windowsHide: true });
     if (r.status !== 0 || !existsSync(raw)) return { ok: false, reason: `breeze 合成失败（exit ${r.status}）` };
     // 显式 `-f wav`：调用方给的文件名可能不是 .wav（宿主用 `restart-bye.wav.tmp`），
