@@ -78,6 +78,8 @@
 
 - **`say`**：一条气泡 + 朗读一次，任何动作里都能用，不用等回合结束。
 - **三种声音**：edge-tts（免费在线）/ Windows SAPI（离线）/ DeepSeek 官方 TTS（按量计费）。
+  设置页把 `voice.json` 的 `adapter` 换成别的适配器时，这一档显示成「自定义」；
+  列表里也会多一条「自定义」，切走再切回能回到原来那条路径（`customAdapter` 记着它）。
 - **朗读范围**（`speakScope`）：off / notify / reaction / full（「精炼」：长文只念结论、判断和提问，可点播全文）。
 
 **窗**

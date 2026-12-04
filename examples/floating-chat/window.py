@@ -9800,7 +9800,7 @@ class LiveGlass:
         right.append({"kind": "voice", "value": _vmode,
                       "open": bool(getattr(self, "_voice_menu", False)), "h": 56})
         if getattr(self, "_voice_menu", False):
-            for _val, _label in self.VOICE_OPTIONS:
+            for _val, _label in self._voice_options():
                 right.append({"kind": "voiceopt", "value": _val, "label": _label, "h": 44})
         # 朗读范围：同样是收起一行、点开才摊开（2026-11-20 用户要求）
         _scope = str(data.get("speakScope") or "off")
@@ -10181,6 +10181,30 @@ class LiveGlass:
                  "deepseek": "voice-deepseek-tts.mjs"}
         return str(root / "examples" / names.get(mode, "voice-edge-tts.mjs"))
 
+    def _custom_adapter(self) -> str:
+        """用户自己的适配器路径（「自定义」这一档指什么）。
+
+        两个来源：`voice.json` 的 `customAdapter`（切走时记下的），或**当前就是自定义**时
+        正在用的那个 `adapter`。都没有 = 没有自定义档可回，菜单里就不出现它
+        （2026-12-04 用户要：当前显示「自定义」，列表里却选不回来）。
+        """
+        try:
+            d = json.loads(self._voice_path().read_text(encoding="utf-8-sig"))
+        except Exception:
+            d = {}
+        saved = str(d.get("customAdapter") or "").strip() if isinstance(d, dict) else ""
+        if saved:
+            return saved
+        mode, adapter = self._voice_mode()
+        return adapter if mode == "custom" else ""
+
+    def _voice_options(self) -> tuple:
+        """声音菜单：固定的四档 + **有自定义适配器时**才多一条「自定义」。"""
+        opts = list(self.VOICE_OPTIONS)
+        if self._custom_adapter():
+            opts.append(("custom", "自定义"))
+        return tuple(opts)
+
     def _settings_rebuild(self) -> None:
         """就地重画：行数变了（展开/收起、选中态）时重新算一遍，但不关窗——
         关掉重开会整页闪一下（2026-11-19 实报）。"""
@@ -10208,9 +10232,23 @@ class LiveGlass:
                 data = {}
         except Exception:
             data = {}
-        if mode == "off":
+        # 切走之前先把「自定义」记住：否则换成 edge / deepseek 之后，那条路径就再也找不回
+        cur_mode, cur_adapter = self._voice_mode()
+        custom = str(data.get("customAdapter") or "").strip()
+        if cur_mode == "custom" and cur_adapter:
+            custom = custom or cur_adapter
+        if mode == "custom":
+            if not custom:
+                return          # 没有可回到的适配器：保持原状（菜单里也不该有这一项）
+            data["adapter"] = custom
+            data["customAdapter"] = custom
+        elif mode == "off":
+            if custom:
+                data["customAdapter"] = custom
             data.pop("adapter", None)
         else:
+            if custom:
+                data["customAdapter"] = custom
             data["adapter"] = self._voice_adapter_path(mode)
             # deepseek：默认海星；key 留给用户填（options.apiKey 或环境变量）
             if mode == "deepseek":
