@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { CANNED_LINES } from '../src/canned-lines.js';
+import { CANNED_LINES, registersForCanned } from '../src/canned-lines.js';
 
 function homeDir(env = process.env) {
   return env.DSH_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.dsh');
@@ -48,7 +48,22 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     console.log('（--dry：没有合成，也没扣费）');
     process.exit(0);
   }
-  const report = await mod.prerender(CANNED_LINES, { options });
+  // 每条按它真正会用到的档渲染：通知/模式播报两种范围各一份，announce 那几句只有一档
+  const groups = new Map();
+  for (const line of CANNED_LINES) {
+    const key = registersForCanned(line).join('+');
+    if (!groups.has(key)) groups.set(key, { registers: registersForCanned(line), lines: [] });
+    groups.get(key).lines.push(line);
+  }
+  const total = { rendered: 0, cached: 0, chars: 0, failed: [] };
+  for (const { registers, lines } of groups.values()) {
+    const r = await mod.prerender(lines, { options, registers });
+    total.rendered += r.rendered;
+    total.cached += r.cached;
+    total.chars += r.chars;
+    total.failed.push(...r.failed);
+  }
+  const report = total;
   console.log(`\n新渲染 ${report.rendered} 条（${report.chars} 字），命中已有 ${report.cached} 条，失败 ${report.failed.length} 条`);
   if (report.failed.length) {
     console.log('失败：');

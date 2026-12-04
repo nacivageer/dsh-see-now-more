@@ -24,6 +24,18 @@ test('textForTts 不动正文里的方括号内容（只去掉括号本身）', 
   assert.equal(textForTts('看【原文】吧'), '看原文吧');
 });
 
+test('announce 的 origin 直接指定档位，别的不受影响', async () => {
+  const { registerFromOrigin } = await import('../examples/voice-breeze-cli.mjs');
+  assert.equal(registerFromOrigin('announce:long'), 'long');
+  assert.equal(registerFromOrigin('announce:short'), 'short');
+  assert.equal(registerFromOrigin('announce:reaction'), 'reaction');
+  assert.equal(registerFromOrigin('chat'), null);
+  assert.equal(registerFromOrigin('announce:乱写'), null);
+  assert.equal(registerFromOrigin(null), null);
+  // 强制档位优先于按字数的分档
+  assert.equal(pickRegister('字'.repeat(200), { origin: 'announce:short' }), 'short');
+});
+
 test('pickRegister 按 60 字分档，边界值算短句', () => {
   const s60 = '字'.repeat(60);
   assert.equal(pickRegister(s60), 'short');

@@ -113,7 +113,18 @@ export function textForTts(text) {
  * 为什么不看 `origin`：插件里回复朗读和 `say` 都发 `origin: 'chat'`，分不出场景；
  * `speakScope` 才是「现在是哪种说法」的真凭据（读 `~/.dsh/see-now.json`，热读）。
  */
-export function pickRegister(text, { longAt = DEFAULT_LONG_AT, scope = 'off' } = {}) {
+/**
+ * `announce:<register>` 这种 origin 是插件在替 agent 指定念法（`action:"announce"`）；
+ * 别的 origin 不管。
+ */
+export function registerFromOrigin(origin) {
+  const m = /^announce:(short|long|reaction)$/.exec(String(origin ?? ''));
+  return m ? m[1] : null;
+}
+
+export function pickRegister(text, { longAt = DEFAULT_LONG_AT, scope = 'off', origin = null } = {}) {
+  const forced = registerFromOrigin(origin);
+  if (forced) return forced;
   const canned = isCannedLine(text);
   if (canned) return String(scope) === 'full' ? 'short' : 'reaction';
   if (String(scope) === 'reaction') return 'reaction';
@@ -274,7 +285,7 @@ export async function attach(api, options = {}) {
   async function synth(ev) {
     const text = textForTts(ev.text).trim();
     if (!text) return { skipped: 'empty' };
-    const plan = planFor(text, cfg, cfg.scope || readSpeakScope());
+    const plan = planFor(text, cfg, cfg.scope || readSpeakScope(), registerFromOrigin(ev.origin));
     if (existsSync(plan.file)) return { ...plan, cached: true };
 
     const used = readBudget(budgetPath(), todayKey());

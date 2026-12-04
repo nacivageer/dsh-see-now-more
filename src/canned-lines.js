@@ -3,32 +3,124 @@
  *
  * 为什么要单列（2026-12-04）：这些句子每天念几十遍，而 TTS 按字数计费，
  * 提前合成进缓存就只买一次；更要紧的是它们**不是同一种说话方式**——
- * 通知和模式播报是「在旁边接一句」，不是交代进度。所以适配器按这张表把它们
- * 统一路由到反应档，而不是让它们跟着 `speakScope` 或字数走。
+ * 通知和模式播报是「在旁边接一句」，不是交代进度。所以按用途分组、各配语气档。
  *
- * 两个来源：
- *  - `src/index.js` 的 `speakAssistantReply` 里硬编码的两句（新消息 / 超长提示）
- *  - `src/mode-announce.js` 的四档播报
+ * 四类：
+ *  - **通知**（`NOTIFY_VARIANTS`）：最高频，一组变体轮换，保证不与上两次重复；
+ *  - **进度 / 求助 / 收尾**（`ANNOUNCE`）：由 agent 在合适的时机主动发（`action:"announce"`），
+ *    插件不猜时间、不猜关键词；
+ *  - **超长提示**：信息性，固定；
+ *  - **四档模式播报**：信息性，固定。
  *
  * 改文案时同步这里，`test/canned-lines.test.mjs` 会拦漂移。
  */
 
 import { MODE_ANNOUNCE } from './mode-announce.js';
 
-/** 硬编码在 `src/index.js`；改那边就改这里。 */
-export const NOTIFY_LINES = Object.freeze([
+/** 新消息提示：高频句，轮换着说才不像复读。第一条是原来的固定句。 */
+export const NOTIFY_VARIANTS = Object.freeze([
   '我发了【新】消息。',
-  '我发了很【长】的一条消息，你暂停看看吧。',
+  '有【新】消息，你看一眼。',
+  '我把【新】消息放你窗里了。',
+  '新消息到了。',
+  '这儿有条【新】的，记得看。',
+  '刚刚我又发了【新】消息。',
+  '我有事找你，看看窗口。',
+  '过来看看【新】消息吧。',
 ]);
 
-export const CANNED_LINES = Object.freeze([...NOTIFY_LINES, ...Object.values(MODE_ANNOUNCE)]);
+/** 超长消息：信息性，不轮换。 */
+export const LONG_HINT_LINE = '我发了很【长】的一条消息，你暂停看看吧。';
+
+/**
+ * 由 agent 主动发的那几句。
+ *
+ * `kind` → 句子 + 语气档。档位不是随手写的：坏消息和收尾带遗留要慢、要重量（`long`），
+ * 用随口接一句的口气说「搞砸了」会像不当回事。
+ */
+export const ANNOUNCE = Object.freeze({
+  progress: '有进展了。',
+  blocked: '嗯……有点棘手。',
+  help: '待会配合我一下。',
+  done: '我做完了，你看看。',
+  partial: '任务基本完成，不过还有遗留问题。',
+  failed: '抱歉，有些事情搞砸了。',
+  ask: '我有些事情拿不准，能跟我细说一下吗？',
+});
+
+/** 每个 kind 用哪档嗓子：short = 干练，long = 诚恳，reaction = 随口接一句。 */
+export const ANNOUNCE_REGISTER = Object.freeze({
+  progress: 'short',
+  blocked: 'long',
+  help: 'short',
+  done: 'short',
+  partial: 'long',
+  failed: 'long',
+  ask: 'long',
+});
+
+/** 收尾类：精炼档本来就会念回复，这类要跳过，免得同一件事说两遍。 */
+export const RESULT_KINDS = Object.freeze(['done', 'partial', 'failed']);
+
+export const CANNED_LINES = Object.freeze([
+  ...NOTIFY_VARIANTS,
+  LONG_HINT_LINE,
+  ...Object.values(MODE_ANNOUNCE),
+]);
+
+/** `action:"announce"` 用：kind → 句子；不认识的 kind 返回 null。 */
+export function announceFor(kind) {
+  return Object.hasOwn(ANNOUNCE, kind) ? ANNOUNCE[kind] : null;
+}
+
+/**
+ * 固定句该按哪几档预渲染。
+ *
+ * 通知与模式播报会出现在两种范围下（精炼用 `short`、其余用 `reaction`）；
+ * announce 那几句各只有一个固定档，多渲染一份就是白花钱。
+ */
+export function registersForCanned(text) {
+  const kind = Object.keys(ANNOUNCE).find((k) => ANNOUNCE[k] === text);
+  return kind ? [ANNOUNCE_REGISTER[kind]] : ['short', 'reaction'];
+}
+
+/**
+ * 限定随机：从一组句子里挑一句，保证**不与最近 `avoidLast` 次重复**。
+ *
+ * @param {string[]} items 候选句（至少 `avoidLast + 2` 条）
+ * @param {{avoidLast?: number, rng?: () => number}} [o]
+ * @returns {() => string}
+ */
+export function createRotator(items, { avoidLast = 2, rng = Math.random } = {}) {
+  const pool = [...items];
+  if (pool.length < avoidLast + 2) {
+    throw new Error(`候选句不够：${pool.length} 条，至少要 ${avoidLast + 2} 条（avoidLast=${avoidLast}）`);
+  }
+  if (new Set(pool).size !== pool.length) throw new Error('候选句有重复，重复句等于白花一次合成费');
+  const recent = [];
+  return function pick() {
+    const candidates = pool.filter((line) => !recent.includes(line));
+    const at = Math.min(candidates.length - 1, Math.floor(rng() * candidates.length));
+    const chosen = candidates[Math.max(0, at)];
+    recent.push(chosen);
+    while (recent.length > avoidLast) recent.shift();
+    return chosen;
+  };
+}
+
+const pickNotify = createRotator(NOTIFY_VARIANTS);
+
+/** 这一轮该念哪句新消息提示。 */
+export function notifyLine() {
+  return pickNotify();
+}
 
 /** `【…】` / `〔…〕` 是重读标记，比对前先剥掉（合成时也会剥，两边要一致）。 */
 function norm(text) {
   return String(text ?? '').replace(/[〔【]([^〕】]*)[〕】]/g, '$1').trim();
 }
 
-const CANNED_SET = new Set(CANNED_LINES.map(norm));
+const CANNED_SET = new Set([...CANNED_LINES, ...Object.values(ANNOUNCE)].map(norm));
 
 /** 这句话是不是固定播报（决定用哪把嗓子念）。 */
 export function isCannedLine(text) {
