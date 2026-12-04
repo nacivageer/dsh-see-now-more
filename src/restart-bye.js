@@ -64,13 +64,22 @@ export function restartByeText(env = process.env) {
   }
 }
 
-/** 指纹：缓存版本 + 台词 + 声音配置。空串 = 没配适配器（无从渲染）。 */
+/**
+ * 指纹：缓存版本 + 台词 + 念法变体 + 声音配置。空串 = 没配适配器（无从渲染）。
+ *
+ * 为什么带「变体」（2026-12-04）：精炼档和其它范围的念法不同——精炼整段在交代进度，
+ * 告别句跟着用交代进度那档；其余范围是「在旁边接一句」。不带变体的话，换了朗读范围
+ * 指纹不变，窗会一直播上一档的缓存，听起来像没换过。
+ */
 export function restartByeFingerprint(env = process.env) {
   const text = restartByeText(env);
   if (!text) return '';
   const sig = voiceSignature(env);
   if (!sig) return '';
-  return `${RESTART_BYE_VERSION}|${text}|${sig}`;
+  let scope = 'off';
+  try { scope = String(readTuning({ env }).speakScope ?? 'off'); } catch { /* 读不到按非精炼 */ }
+  const variant = scope === 'full' ? 'full' : 'live';
+  return `${RESTART_BYE_VERSION}|${text}|${variant}|${sig}`;
 }
 
 function readMeta(env = process.env) {

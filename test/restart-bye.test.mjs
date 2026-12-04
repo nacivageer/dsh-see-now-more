@@ -208,3 +208,31 @@ test('切档跟随：index.js 里有周期检查（定时器 + 工具入口）',
   assert.match(src, /setInterval\(\(\) => \{ void ensureRestartBye\(/, '缺 30 秒定时器');
   assert.match(src, /重启播报的 wav 也要跟着当前档走[\s\S]{0,200}void ensureRestartBye\(/, '工具入口没顺手刷');
 });
+
+test('精炼 ↔ 非精炼换念法：指纹要变，窗口才不会一直播上一档', async () => {
+  const dir = makeHome();
+  const { file, count } = makeAdapter(dir);
+  baseConfig(dir, { adapter: file, tts: { voice: 'x' } });
+  try {
+    writeJson(dir, 'see-now.json', { restartBye: DEFAULT_TEXT, speakScope: 'full' });
+    await ensureRestartBye({ env: envFor(dir) });
+    assert.equal(renders(count), 1);
+    await ensureRestartBye({ env: envFor(dir) });
+    assert.equal(renders(count), 1, '同一档应命中缓存');
+
+    // 切到非精炼：念法变了 → 必须重渲染
+    writeJson(dir, 'see-now.json', { restartBye: DEFAULT_TEXT, speakScope: 'notify' });
+    await ensureRestartBye({ env: envFor(dir) });
+    assert.equal(renders(count), 2, '换到非精炼要重渲染');
+
+    // notify → reaction 同属非精炼：不该再花一次
+    writeJson(dir, 'see-now.json', { restartBye: DEFAULT_TEXT, speakScope: 'reaction' });
+    await ensureRestartBye({ env: envFor(dir) });
+    assert.equal(renders(count), 2, '非精炼内部切换不该重渲染');
+
+    // 回精炼：又要重渲染
+    writeJson(dir, 'see-now.json', { restartBye: DEFAULT_TEXT, speakScope: 'full' });
+    await ensureRestartBye({ env: envFor(dir) });
+    assert.equal(renders(count), 3, '回精炼要重渲染');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
