@@ -15,8 +15,7 @@
  *     "instructions_short": "像交代进度：句子短，语速略快，句尾收干净，不要拖。",
  *     "instructions_long":  "慢一点，字与字之间留一点气口，句尾放轻，不要念成播报腔。",
  *     "instructions_reaction": "像坐在旁边随口接一句：语气松，情绪跟着内容走，别端着。",
- *     "binary": "C:/Users/…/Programs/Breeze/bin/breeze.exe",
- *     "dailyCharBudget": 2000
+ *     "binary": "C:/Users/…/Programs/Breeze/bin/breeze.exe"
  *   }
  * }
  * ```
@@ -34,10 +33,11 @@
  * 它们复用率高、永远不变，没必要每次现买一遍。`scripts/prerender-voice-lines.mjs`
  * 会把这批句子按当前音色渲染进缓存目录；之后运行时命中缓存，**不再扣费、也没有网络往返**。
  *
- * 三件省钱/防呆的默认：
+ * 三件默认：
  *  - **缓存**：同一句 + 同一档 → 直接播上次的文件（缓存键是音色 + 指令 + 正文的哈希）。
- *  - **每日字数上限**（`dailyCharBudget`，默认 2000 字 ≈ 免费档 400 积分）：超了这句跳过，
- *    并在控制台留一行；跨重启按自然日续算，存在缓存目录。
+ *  - **不设每日上限**（`dailyCharBudget` 默认 0 = 不限）：余额就是边界，用光时 Breeze 自己
+ *    返回 `quota`。这个选项只在你想防「一次烧穿」时填正数，当保险丝用，不是预算。
+ *    字数照记，每天一个 `budget-YYYY-MM-DD.json`，日志里能看今天说了多少字。
  *  - **念完就删**临时文件（缓存命中的除外）。
  *
  * 播放用 `ffplay -nodisp -autoexit`；它起来的那一刻才发 `spoken`，展示层的字跟着声音走。
@@ -63,7 +63,15 @@ export const DEFAULT_INSTRUCTIONS = {
 };
 
 const DEFAULT_LONG_AT = 60;
-const DEFAULT_DAILY_CHARS = 2000;
+/**
+ * 每日字数上限的默认值：**0 = 不限**（2026-12-04 定）。
+ *
+ * 真正的边界是账户余额：积分用完时 Breeze 自己返回 `quota`（exit 4），适配器跳过这句。
+ * 再加一道按字数的上限，等于同一件事设两次边界，而且更早、更隐蔽——账户里还有钱，
+ * 它先不说话了，只在控制台留一行。所以默认关，只当**保险丝**用：真遇循环播报 /
+ * 一整天挂着精炼那种事故，正数才有意义。
+ */
+const DEFAULT_DAILY_CHARS = 0;
 const MAX_PENDING = 2;
 const CACHE_MAX_FILES = 400;
 const SYNTH_TIMEOUT_MS = 90000;
@@ -271,7 +279,9 @@ export async function attach(api, options = {}) {
     if (existsSync(plan.file)) return { ...plan, cached: true };
 
     const used = readBudget(budgetPath(), todayKey());
-    if (used + text.length > cfg.dailyChars) return { skipped: `daily-budget ${used}/${cfg.dailyChars}` };
+    if (cfg.dailyChars > 0 && used + text.length > cfg.dailyChars) {
+      return { skipped: `daily-budget ${used}/${cfg.dailyChars}` };
+    }
 
     const ok = await runSynth({
       binary: cfg.binary, text, voice: plan.voice, instructions: plan.ins, outFile: plan.file,
@@ -386,7 +396,7 @@ export async function prerender(texts, { options = {}, budget = true, registers 
     for (const reg of regs) {
       const plan = planFor(text, cfg, 'off', reg);
       if (existsSync(plan.file)) { report.cached += 1; continue; }
-      if (budget && used + text.length > cfg.dailyChars) { report.failed.push(`${reg}: ${text}`); continue; }
+      if (budget && cfg.dailyChars > 0 && used + text.length > cfg.dailyChars) { report.failed.push(`${reg}: ${text}`); continue; }
       const ok = await runSynth({
         binary: cfg.binary, text, voice: plan.voice, instructions: plan.ins, outFile: plan.file,
       });
