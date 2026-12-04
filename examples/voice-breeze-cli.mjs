@@ -439,8 +439,9 @@ export async function render(text, { out, options = {} } = {}) {
   if (!cfg.voiceShort) return { ok: false, reason: '没有音色（options.voice_short）' };
   const body = textForTts(text).trim();
   if (!body) return { ok: false, reason: '空台词' };
-  const scope = cfg.scope || readSpeakScope();
-  const reg = scope === 'full' ? 'short' : 'reaction';
+  // 告别句固定用干练档（2026-12-04 实听）：它不是「随口接一句」，是正式宣告一次中断。
+  // 反应档那把嗓子起伏大，念「Uh hum」会像唱歌。
+  const reg = 'short';
   const voice = reg === 'reaction' ? cfg.voiceReaction : cfg.voiceShort;
   const ins = cfg.instructions[reg] || '';
   const raw = `${out}.raw.mp3`;
