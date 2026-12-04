@@ -20,7 +20,7 @@ import { ensureRestartBye, restartByeLine } from './restart-bye.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
 import { condenseForSpeech } from './condense.js';
 import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
-import { ANNOUNCE_REGISTER, LONG_HINT_LINE, RESULT_KINDS, RESTART_NOTICE, announceFor, notifyLine } from './canned-lines.js';
+import { ANNOUNCE_REGISTER, LONG_HINT_LINE, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESULT_KINDS, RESTART_NOTICE, announceFor, notifyLine } from './canned-lines.js';
 import { isRestartReceiptEvent, pickRestartBack } from './restart-lines.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
@@ -940,12 +940,12 @@ async function registerAll(ctx) {
     const scope = speakScopeNow();
     if (scope === 'off') return;
     let payload = '';
-    // 「只提示新消息」是最高频的一句：一组变体轮换，且不与上两次重复（2026-12-04）
+    // 「固定句提示」档（值仍是 notify）里最高频的一句：一组变体轮换，且不与上两次重复（2026-12-04）
     if (scope === 'notify') payload = notifyLine();
     else if (scope === 'reaction') {
       if (!loopActiveNow()) return;
       const body = String(text ?? '');
-      // 长消息（比如把攻略整篇搬过来）不念正文，改成一句提醒 —— 半自动滑到"仅提示"，
+      // 长消息（比如把攻略整篇搬过来）不念正文，改成一句提醒 —— 半自动滑到「固定句提示」，
       // 但不放弃"陪看时有声"这条线（2026-11-20 用户定）。
       // 「长」加 `【】` 是语音重读标记（2026-11-20 定），气泡里显示为方括号。
       payload = body.length > 200 ? LONG_HINT_LINE : body;
@@ -1293,22 +1293,29 @@ async function registerAll(ctx) {
   };
 
   /**
-   * 重启前后那两句固定话（2026-12-04）。文案在 `canned-lines.js`，预渲染过，念出来不花钱。
+   * 重启前后、预设变化时的固定话（2026-12-04）。文案在 `canned-lines.js`，预渲染过，念出来不花钱。
    *
    * **只出声、不写气泡**：和模式播报同一口径 —— 这是操作回执，不是聊天内容；窗里已经有
-   * 「重启 DSH：收到会话里的调度请求…」和「已回到 v…」两条系统提示负责看得见的部分。
+   * 「重启 DSH：收到会话里的调度请求…」「已回到 v…」「预设：…」几条系统提示负责看得见的部分。
    *
    * 朗读范围「关」时不念：那是用户明确说过的「不要声音」。念之前按 `voice.json` 重挂一次，
    * 和 `announceMode` 同一刀 —— 刚在设置卡换过声音档时，旧适配器还在。
+   *
+   * `text` 可以是字符串或字符串数组：预设没在采集时要连念「主句 + 提醒」两条，
+   * 两条必须在**同一次**调用里按顺序发（分两次调会各等一次 ensure，顺序可能翻）。
    *
    * **为什么是函数声明而不是 `const`**：`session/event` 钩子（声明在上面）里要调它；
    * 声明提升能让钩子一注册就安全引用，不靠「事件一定晚于这一行才来」的运气。
    */
   async function speakFixedLine(text, origin) {
     if (speakScopeNow() === 'off') return;
+    const lines = (Array.isArray(text) ? text : [text]).filter(Boolean);
+    if (!lines.length) return;
     try { await syncProviderCredential(); } catch { /* 读不到 key 就用现有环境 */ }
     try { await ensureConfiguredVoice({ log }); } catch { /* 没声音不影响提示 */ }
-    try { emitSpeech({ text, state: 'due', origin }); } catch { /* 出声失败不影响主流程 */ }
+    for (const line of lines) {
+      try { emitSpeech({ text: line, state: 'due', origin }); } catch { /* 出声失败不影响主流程 */ }
+    }
   }
 
   /**
@@ -1521,9 +1528,28 @@ async function registerAll(ctx) {
           : `读字幕 1 fps；节奏 ${label}`;
     // **只贴 note、不投消息**（2026-11-19 用户定）：投消息会起一轮模型调用，
     // 开关各一次就是两轮；note 贴在下一次工具结果里，零额外开销。
-    try { runner.note?.(`用户刚在悬浮窗把预设切成「${name}」：${detail}。`); } catch { /* 记不住也别炸 */ }
+    /**
+     * 预设改完要不要补「它不会开视觉」（2026-12-04 用户要求）。
+     * 界面上的勾只说明值变了，说明不了「这档管的是视觉循环和读字」；视觉关着时尤其容易
+     * 以为进了游戏模式 / 读字幕模式就会开视觉。所以**只有这两档**、且没在采集时，
+     * note / 气泡 / 语音各补一句；无 / 关读字幕是复位和关掉，补了是啰嗦（用户实听后指出）。
+     */
+    const watching = (() => { try { return Boolean(runner.status()?.running); } catch { return false; } })();
+    const hintVision = !watching && PRESET_WANTS_VISION.has(presetNow);
+    const visionTail = hintVision ? '；预设不会自己开视觉，现在没在采集' : '';
+    try {
+      runner.note?.(`用户刚在悬浮窗把预设切成「${name}」：${detail}。`
+        + (hintVision ? '预设只调视觉循环和读字，不会开视觉；现在没在采集，要 watch / 切视觉才生效。' : ''));
+    } catch { /* 记不住也别炸 */ }
     // 窗口里也要看得见：写一条居中系统气泡（跟「关联会话已成功」同一条流）
-    try { appendNotice(`预设：${name}（${detail}）`, boundSessionNow() ?? ''); } catch { /* 写不进窗口流也不能影响开关 */ }
+    try { appendNotice(`预设：${name}（${detail}${visionTail}）`, boundSessionNow() ?? ''); } catch { /* 写不进窗口流也不能影响开关 */ }
+    /**
+     * 语音：预设改的是节奏 / OCR，界面没有可见变化 —— 和模式播报同一类，每次都报一句。
+     * 提醒只跟「会让人以为要开视觉」的两档；`speakFixedLine` 一次只等一次重挂，两条按顺序进播放队列。
+     */
+    const presetLines = [PRESET_ANNOUNCE[presetNow]].filter(Boolean);
+    if (hintVision) presetLines.push(PRESET_REMINDER);
+    void speakFixedLine(presetLines, 'preset');
     log(`预设：${name}（节奏 ${paceMode}，读字幕 ${presetNow === 'off' ? '关' : `${Number(t.text?.fps) || 1} fps`}）`);
   }, 1500);
   gameWatcher.unref?.();
@@ -1541,7 +1567,7 @@ async function registerAll(ctx) {
   // 2026-12-03 改名：`full` 已经不再"整条念"，叫「全文」会误导；显示名带上点播能力。
   const SPEAK_NAME = {
     off: '关',
-    notify: '仅提示新消息',
+    notify: '固定句提示',
     reaction: '陪看即时反应',
     full: '精炼（可指定朗读某轮发言全文）',
   };

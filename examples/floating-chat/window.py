@@ -9493,12 +9493,13 @@ class LiveGlass:
                      ("deepseek", "DeepSeek（海星）"), ("sapi", "SAPI（系统）"))
     VOICE_LABELS = {"off": "关", "sapi": "SAPI", "edge": "edge-tts",
                     "deepseek": "DeepSeek", "custom": "自定义"}
-    # 朗读范围（写 see-now.json，重启生效）：关 / 只提示 / 陪看即时反应 / 精炼
+    # 朗读范围（写 see-now.json，重启生效）：关 / 固定句 / 陪看即时反应 / 精炼
     # `full` 这个值保留是为了兼容旧配置；显示名 2026-12-03 改成「精炼（可指定朗读某轮发言全文）」。
-    SPEAK_OPTIONS = (("off", "关"), ("notify", "仅提示新消息"),
+    # `notify` 的显示名 2026-12-04 改成「固定句提示」：这一档现在装的是全部固定句，不只是新消息。
+    SPEAK_OPTIONS = (("off", "关"), ("notify", "固定句提示"),
                      ("reaction", "陪看即时反应"),
                      ("full", "精炼（可指定朗读某轮发言全文）"))
-    SPEAK_LABELS = {"off": "关", "notify": "仅提示新消息",
+    SPEAK_LABELS = {"off": "关", "notify": "固定句提示",
                     "reaction": "陪看即时反应",
                     "full": "精炼（可指定朗读某轮发言全文）"}
 
