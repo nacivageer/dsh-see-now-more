@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  adapterName, cacheKey, pickRegister, textForTts,
+  adapterName, cacheKey, ffplayArgs, normalizeVolume, pickRegister, textForTts,
 } from '../examples/voice-breeze-cli.mjs';
 
 test('adapterName 是 breeze-cli', () => {
@@ -109,6 +109,29 @@ test('cacheKey 只对「音色 + 指令 + 文本」敏感', () => {
 
   // 空指令与没有指令同键：老配置不写 instructions 也能命中
   assert.equal(cacheKey({ ...base, instructions: '' }), cacheKey({ ...base, instructions: undefined }));
+});
+
+test('音量 clamp 0–100，缺省 / 坏值按 100', () => {
+  assert.equal(normalizeVolume(undefined), 100);
+  assert.equal(normalizeVolume(null), 100);
+  assert.equal(normalizeVolume(''), 100);
+  assert.equal(normalizeVolume('nope'), 100);
+  assert.equal(normalizeVolume(0), 0, '0 是合法静音，不能退回 100');
+  assert.equal(normalizeVolume('40'), 40);
+  assert.equal(normalizeVolume(42.6), 43);
+  assert.equal(normalizeVolume(150), 100);
+  assert.equal(normalizeVolume(-5), 0);
+});
+
+test('ffplay 参数带 -volume，且音量在输入文件之前', () => {
+  const args = ffplayArgs('C:/tmp/a.mp3', 40);
+  const i = args.indexOf('-volume');
+  assert.ok(i >= 0, args.join(' '));
+  assert.equal(args[i + 1], '40');
+  assert.equal(args.at(-1), 'C:/tmp/a.mp3');
+  assert.ok(i < args.length - 1);
+  // 缺省按 100，别把缺配置变成静音
+  assert.equal(ffplayArgs('C:/tmp/a.mp3', undefined)[args.indexOf('-volume') + 1], '100');
 });
 
 test('attach 在没有 breeze 可执行文件时明确报错，而不是静默挂上', async () => {

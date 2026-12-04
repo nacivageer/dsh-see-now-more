@@ -423,6 +423,110 @@ def test_speak_scope_paid_voice(tmp):
             pass
 
 
+def test_volume_row(tmp):
+    """朗读范围下面那条音量滑条（2026-12-04）：位置、取值、拖动落盘。
+
+    要坏得出来的三种：
+    - 行插到「维护」下面 / 左栏：绿线标的位置不对；
+    - 拖动只改画布不写盘：下一句还是旧音量；
+    - 写盘整份覆盖：把 speakScope 这些一起抹掉。
+    """
+    root, c, w, st, _calls = paint(tmp, None, extra={'speakScope': 'notify', 'volume': 40})
+    try:
+        rows = st['rows']
+        kinds = [r.get('kind') for r in rows]
+        vi = kinds.index('volume')
+        si = max(i for i, r in enumerate(rows) if r.get('kind') == 'scope')
+        hi = next(i for i, r in enumerate(rows)
+                  if r.get('kind') == 'header' and r.get('text') == '维护')
+        assert si < vi < hi, ('音量行不在朗读范围与维护之间', kinds[si:hi + 1])
+
+        row = rows[vi]
+        assert row['value'] == 40, row
+        assert any(h[4] is row for h in st['hits']), '音量行点不到'
+        tx0, tx1 = row['track']
+        assert st['cw'] // 2 < tx0 < tx1 < st['cw'], ('轨道跑到左栏 / 出界', row['track'], st['cw'])
+
+        def shown():
+            return [c.itemcget(i, 'text') for i in c.find_all()
+                    if c.type(i) == 'text' and 'volumevalue' in c.gettags(i)]
+
+        assert shown() == ['40%'], shown()
+
+        # 点轨道正中：画布立即变 50%，但还没写盘
+        before = (tmp / 'see-now.json').read_text(encoding='utf-8')
+        mid = (tx0 + tx1) // 2
+        w.__class__._settings_click(w, SimpleNamespace(x=mid, y=row['cy']))
+        assert 49 <= row['value'] <= 51, ('点中间不是 50%%', row['value'])
+        assert shown() == ['50%'], shown()
+        assert (tmp / 'see-now.json').read_text(encoding='utf-8') == before, '拖动过程中就写盘了'
+
+        # 松手才写；别把 speakScope 抹掉
+        w.__class__._settings_drag_end(w, None)
+        data = json.loads((tmp / 'see-now.json').read_text(encoding='utf-8'))
+        assert data.get('volume') == row['value'], data
+        assert data.get('speakScope') == 'notify', ('写盘抹掉了别的键', data)
+
+        # 拖到两端夹住
+        w.__class__._settings_click(w, SimpleNamespace(x=tx0 - 4, y=row['cy']))
+        w.__class__._settings_drag_end(w, None)
+        assert row['value'] == 0, row
+        w.__class__._settings_click(w, SimpleNamespace(x=tx1 + 4, y=row['cy']))
+        w.__class__._settings_drag_end(w, None)
+        assert row['value'] == 100, row
+        data = json.loads((tmp / 'see-now.json').read_text(encoding='utf-8'))
+        assert data.get('volume') == 100, data
+    finally:
+        root.destroy()
+
+    # 100% 时旋钮不许顶到「100%」这几个字上（2026-12-04 实报：轨道画到了数字底下）
+    root, c, _w, st, _calls = paint(tmp, None, extra={'volume': 100})
+    try:
+        knob = next(c.bbox(i) for i in c.find_all()
+                    if c.type(i) == 'oval' and 'volumeknob' in c.gettags(i))
+        pct = next(c.bbox(i) for i in c.find_all()
+                   if c.type(i) == 'text' and 'volumevalue' in c.gettags(i))
+        assert knob[2] - knob[0] >= 30, ('旋钮太小（用户要求像绿框那样大）', knob)
+        assert knob[2] <= pct[0] - 4, ('100% 顶到旋钮', knob, pct)
+    finally:
+        root.destroy()
+
+    # 坏值 / 越界值：显示时夹到 0–100
+    for bad, want in ((150, 100), (-5, 0), ('x', 100)):
+        root, _c, _w, st, _calls = paint(tmp, None, extra={'volume': bad})
+        try:
+            row = next(r for r in st['rows'] if r.get('kind') == 'volume')
+            assert row['value'] == want, ('volume=%r 显示成 %r' % (bad, row['value']))
+        finally:
+            root.destroy()
+
+
+def test_cue_wav_volume(tmp):
+    """窗播重启 wav 按 volume 缩 PCM（winsound 没有音量参数）。"""
+    import array
+    import wave
+
+    sys.path.insert(0, str(ROOT / 'examples' / 'floating-chat'))
+    from window import scaled_wav_path
+
+    p = tmp / 'cue.wav'
+    with wave.open(str(p), 'wb') as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(24000)
+        f.writeframes(array.array('h', [10000, -20000, 30000, -30000]).tobytes())
+
+    assert scaled_wav_path(p, 100) == p, '100% 不该另写一份'
+    assert scaled_wav_path(p, 0) is None, '0% 应该静音（不播）'
+    out = scaled_wav_path(p, 50)
+    with wave.open(str(out), 'rb') as f:
+        got = array.array('h')
+        got.frombytes(f.readframes(f.getnframes()))
+    assert list(got) == [5000, -10000, 15000, -15000], list(got)
+    # 坏文件 / 非 16-bit：原样播，不能因为音量把提示吞掉
+    assert scaled_wav_path(tmp / 'nope.wav', 50).name == 'nope.wav'
+
+
 def test_mode_announce_hint(tmp):
     """「点击选项即可变更当前感官模式」下面要有"切档会语音提示"那句（2026-12-04）。
 
@@ -659,6 +763,8 @@ def main():
             test_speak_scope_paid_voice(tmp)
             test_voice_custom_option(tmp)
             test_restart_cue_scope()
+            test_volume_row(tmp)
+            test_cue_wav_volume(tmp)
             test_mode_announce_hint(tmp)
             test_round_corners_source()
             test_header_style_source()
