@@ -10,7 +10,7 @@
 
 /** 四档各一句。键和 `see_now` 的 mode 值一致（`off` 不是一档模式，不进来）。 */
 export const MODE_ANNOUNCE = Object.freeze({
-  both: '现在是【视听】都开着',
+  both: '现在【视觉】和【听觉】都开了。',
   vision: '现在只开了【视觉】',
   // 两处重读：SAPI 全支持；edge 一次只认 2 段 prosody，普通文字会按默认语速念
   // （2026-12-04，见 examples/voice-edge-tts.mjs 的 `speechSegments`）。

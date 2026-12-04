@@ -14,7 +14,7 @@ const ROOT = join(import.meta.dirname, '..');
 
 test('四档各一句，逐字对得上', () => {
   assert.deepEqual({ ...MODE_ANNOUNCE }, {
-    both: '现在是【视听】都开着',
+    both: '现在【视觉】和【听觉】都开了。',
     vision: '现在只开了【视觉】',
     audio: '现在只开了【听觉】，会【黑听抬头】',
     none: '现在全部感官【关闭】了',
