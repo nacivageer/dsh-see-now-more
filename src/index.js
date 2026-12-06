@@ -24,7 +24,7 @@ import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
 import { ANNOUNCE_REGISTER, LONG_HINT_LINE, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESULT_KINDS, RESTART_BACK_OBSERVER, announceFor, notifyLine } from './canned-lines.js';
 import { isRestartReceiptEvent, pickRestartBack, pickRestartNotice } from './restart-lines.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText, findListenPython } from './listen.js';
-import { startLoop, HANGUP_NOTE } from './loop.js';
+import { startLoop, HANGUP_NOTE, turnIsRunning } from './loop.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
 import { readTuning, tuningPath, writeTuning, WRITABLE_KEYS } from './tuning.js';
 import { capabilityLine } from './capability.js';
@@ -838,6 +838,15 @@ async function registerAll(ctx) {
     if (!sid) return;
     const type = event?.type;
     const now = Date.now();
+    /**
+     * 跑着的回合：**任何一条会话事件都算它还活着**。
+     *
+     * 只更新内存里的 `at`（不写盘 —— 写盘留给起点/终点，否则每条 token 流都一次 IO）。
+     * 这是 `turnIsRunning()` 老化判据的原料：`turn/end` 万一丢了，三十条事件之后
+     * 这个会话就会被当成空闲，循环不会永远哑掉。
+     */
+    const cur = turnStates[sid];
+    if (cur?.state === 'running' && type !== 'turn/end') cur.at = now;
     if (type === 'turn/start') {
       turnStates[sid] = { state: 'running', reason: null, startedAt: now, endedAt: null, at: now };
       saveTurnStates();
@@ -1763,7 +1772,7 @@ async function registerAll(ctx) {
       getTargetSession: () => boundSessionNow(),
       // **这条会话此刻是不是真的在跑回合**：决定用户插话走 steer 还是 followup。
       // 打在空闲会话上的 steer 会起一个空回合、立刻 blocked（见 deliveryMode 的注释）。
-      turnRunning: (sid) => turnStates[String(sid ?? '')]?.state === 'running',
+      turnRunning: (sid) => turnIsRunning(turnStates[String(sid ?? '')]),
       // 上一回合什么时候结束的：黑听「活跃对话」判定用（刚回合过 = 人还在旁边）
       lastTurnEndAt: (sid) => Number(turnStates[String(sid ?? '')]?.endedAt) || 0,
       runner,
@@ -1858,7 +1867,7 @@ async function registerAll(ctx) {
      * relay.log 写 `ok`，用户那边什么都没发生（2026-11-08 实报「已阻止」）。
      * 判据见 `deliveryMode()`；`followup` 落在空闲会话上就是正常起一轮。
      */
-    const mode = deliveryMode({ running: turnStates[sid]?.state === 'running' });
+    const mode = deliveryMode({ running: turnIsRunning(turnStates[sid]) });
     const steer = mode === 'steer';
     /**
      * 2026-11-26 用户要求：浮窗消息要在 DSH 主窗显示成**用户的聊天气泡**。
@@ -3406,7 +3415,7 @@ async function registerAll(ctx) {
     notifyAgent: async (sid, text) => {
       const target = sid ?? boundSessionNow() ?? lastSessionId;
       if (!target) return { ok: false, reason: 'no-session' };
-      const mode = deliveryMode({ running: turnStates[target]?.state === 'running' });
+      const mode = deliveryMode({ running: turnIsRunning(turnStates[target]) });
       return wakeWithRetry({ ctx, sessionId: target, text, log, steer: mode === 'steer' });
     },
     statusText: () => {

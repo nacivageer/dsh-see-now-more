@@ -86,6 +86,29 @@ const IDLE_WAKE_MS = 15 * 60_000;
 const TICK_MS = 2000;
 
 /**
+ * 回合状态超过这么久没有任何事件，就按「没在跑」算。
+ *
+ * 防的是 `turn/end` 漏掉（插件中途重载、事件丢了）：状态会永远停在 running，
+ * 循环从此再也不叫醒 —— 那比偶尔来一条过期唤醒糟得多。跑着的回合每来一条
+ * `session/event` 都会刷新 `at`（`src/index.js` 的 `recordTurn`，只写内存），
+ * 所以「半小时一条事件都没有」基本只有卡死这一种解释。
+ */
+export const TURN_STALE_MS = 30 * 60_000;
+
+/**
+ * 这个会话此刻是不是**真的**在跑一轮。
+ *
+ * 只看 `state === 'running'` 不够，理由见 `TURN_STALE_MS`。
+ * @param {{state?:string, at?:number}|null|undefined} st turn-state.json 里那一条
+ */
+export function turnIsRunning(st, { now = Date.now(), staleMs = TURN_STALE_MS } = {}) {
+  if (st?.state !== 'running') return false;
+  const at = Number(st.at || 0);
+  if (!at) return false;
+  return now - at < staleMs;
+}
+
+/**
  * 「合并唤醒」的预算（2026-11-16 用户要求：「可以合并」）。
  *
  * 连续对白时原来是每 30 秒醒一次，一晚几百轮；合并后 2 分钟内的话攒成一条。
@@ -1075,6 +1098,22 @@ export function startLoop({
         mode: pacingMode,
       });
       if (Date.now() < nextAt) return;   // 下一拍再来
+
+      /**
+       * ⑤.2 目标会话正跑着一轮：**不投**。
+       *
+       * `wake()` 走的是 `followup`，宿主会把它排进队列，等这一轮结束再一起弹出来 ——
+       * 每条都要回一整轮，而那时画面早就过期了（2026-12-06 实测：七分钟的验证回合
+       * 攒了三条「有新画面了」，文案里的「上一句 say N 秒前」还是按构造时刻算的，
+       * 所以顺序都是乱的）。改落一条待领说明：下一次工具结果顺手带走，信息不丢、不排队。
+       *
+       * 和黑听那条（`targetBusy()` + `parkAsNote()`）同一个口径，不另造机制。
+       */
+      if (targetBusy()) {
+        parkAsNote('[看屏幕·待领] 有新画面了 —— 这一轮结束后调 `see_now({action:"peek"})` 看，值得说再 say。');
+        lastKey = key;   // 落一次就够：同一条不每 2 秒重落一遍
+        return;
+      }
 
       // 叫醒了才算"这张已经叫过"。**失败不能记账**：记了的话下一拍看到 key 没变
       // 就不再重试，连续失败计数永远到不了上限 —— 于是"叫不醒"既不会重试也不会停。
