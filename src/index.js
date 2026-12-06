@@ -26,13 +26,14 @@ import { isRestartReceiptEvent, pickRestartBack, pickRestartNotice } from './res
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText, findListenPython } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
-import { readTuning, tuningPath } from './tuning.js';
+import { readTuning, tuningPath, writeTuning, WRITABLE_KEYS } from './tuning.js';
 import { capabilityLine } from './capability.js';
 import { shouldIdleStop } from './idle.js';
 import { isHumanMessage } from './human.js';
 import { windowAlive, windowHidden, setWindowHidden, windowReport, windowLine, openWindow } from './window.js';
 import { registerOpenWindowRoute } from './open-window.js';
 import { registerSettingsRoute } from './settings-api.mjs';
+import { registerSeenowCommand, COMMAND_NAME } from './command.js';
 import { writeHostInfo, finishRestart, queueRestart, readRestartState, restartAlreadyText, restartLine, restartWakeText } from './host-info.js';
 import { pickRegion, loadRegion, clearRegion, regionText, saveTextRegion, clearTextRegion } from './region.js';
 import { pointAndWait, pointerEnabled } from './pointer.js';
@@ -3372,6 +3373,42 @@ async function registerAll(ctx) {
     };
   })();
   registerSettingsRoute(ctx, { log, extras: settingsExtras });
+
+  /**
+   * `/seenowmore` 命令（2026-12-06）：宿主侧直达入口，不走模型一轮。
+   *
+   * 拿不到 `commands` 服务就静默跳过；依赖全部从闭包里注进去 —— 命令不碰单例。
+   * `off` 写 `enabled:false` 时通过 `allowed` 临时放开这一个键，不扩设置页白名单。
+   */
+  const disposeCommand = registerSeenowCommand(ctx, {
+    log,
+    openWindow: () => openWindow({ log }),
+    setWindowHidden: (hidden) => setWindowHidden(hidden, { log }),
+    startCapture: () => runner.start({ src: { kind: 'screen' } }),
+    ensureLoop: (owner) => ensureLoop(owner),
+    setScreenEnabled: (next) => {
+      let saved = null;
+      try {
+        saved = writeTuning({ enabled: Boolean(next) }, { allowed: [...WRITABLE_KEYS, 'enabled'] });
+      } catch (e) {
+        log(`总开关写盘失败：${e?.message ?? e}`);
+      }
+      const r = applyGate(next);
+      return { enabled: r?.enabled ?? Boolean(next), saved: Boolean(saved?.ok) };
+    },
+    notifyAgent: async (sid, text) => {
+      const target = sid ?? boundSessionNow() ?? lastSessionId;
+      if (!target) return { ok: false, reason: 'no-session' };
+      const mode = deliveryMode({ running: turnStates[target]?.state === 'running' });
+      return wakeWithRetry({ ctx, sessionId: target, text, log, steer: mode === 'steer' });
+    },
+    statusText: () => {
+      const st = runner.status();
+      return `采集：${st?.running ? '在跑' : '没跑'} · 队列 ${st?.pending ?? 0}\n${windowLine()}`;
+    },
+  });
+  if (typeof disposeCommand === 'function') disposers.push(disposeCommand);
+  else log(`/${COMMAND_NAME} 没注册：宿主没有 commands 服务（不影响 see_now 工具）`);
 
   return () => { for (const d of disposers.reverse()) d?.(); };
 }

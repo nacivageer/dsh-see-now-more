@@ -675,7 +675,9 @@ function readRaw(env, readFile) {
  * 把设置页提交的键合并进 `see-now.json`。
  *
  * 四条规矩：
- * 1. **只动白名单**。文件里其它键原样保留；认不出来的键直接拒，不静默丢。
+ * 1. **只动 `allowed`（默认白名单）**。文件里其它键原样保留；认不出来的键直接拒，不静默丢。
+ *    命令入口（`/seenowmore on|off`）要写 `enabled`，通过 `allowed` 临时放开这一个键，
+ *    不把它加进设置页白名单。
  * 2. **校验复用 `readTuning`**：把合并后的内容喂给它，警告**变多**才拒 —— 文件里
  *    本来就躺着一处历史错误，不该让页面永远存不进去。
  * 3. **只写提交过的键**，值取规范化之后的；改一个值就只多一行。
@@ -688,6 +690,8 @@ function readRaw(env, readFile) {
 export function writeTuning(patch, {
   env = process.env, readFile = readFileSync, writeFile = writeFileSync,
   rename = renameSync, mkdir = mkdirSync,
+  /** 允许写的键；默认是设置页白名单。命令入口用它临时放开 `enabled`。 */
+  allowed = WRITABLE_KEYS,
 } = {}) {
   const path = tuningPath(env);
   const fail = (...rejected) => ({ ok: false, path, values: {}, warnings: [], rejected });
@@ -697,7 +701,7 @@ export function writeTuning(patch, {
   }
   const keys = Object.keys(patch);
   if (!keys.length) return fail('没有要改的字段');
-  const unknown = keys.filter((k) => !WRITABLE_KEYS.includes(k));
+  const unknown = keys.filter((k) => !allowed.includes(k));
   if (unknown.length) return fail(`这一页不能改这些字段：${unknown.join(', ')}`);
 
   const raw = readRaw(env, readFile);

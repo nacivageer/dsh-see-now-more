@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 设置页写回的三条底线（2026-12-06，`write-guard` 六问里的实现部分）。
  *
  * 1. **白名单**：只认 `WRITABLE_KEYS` 三个键，页面提交的档位由 Host 展开；
@@ -65,6 +65,22 @@ test('白名单：只认三个键', () => {
   assert.equal(result.ok, false);
   assert.match(result.rejected[0], /不能改/);
   assert.equal(PATH in store, false, '被拒时不许落盘');
+});
+
+test('allowed 临时放开 enabled（/seenowmore on|off 用），默认白名单仍拒', () => {
+  const { result, store } = write(
+    { enabled: false },
+    { [PATH]: JSON.stringify({ enabled: true, maxAutonomousWakes: 24 }) },
+    { allowed: [...WRITABLE_KEYS, 'enabled'] },
+  );
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.values, { enabled: false });
+  assert.equal(JSON.parse(store[PATH]).enabled, false);
+  assert.equal(JSON.parse(store[PATH]).maxAutonomousWakes, 24, '别的键要原样保留');
+
+  const denied = write({ enabled: true }, { [PATH]: '{}' });
+  assert.equal(denied.result.ok, false);
+  assert.match(denied.result.rejected[0], /不能改/);
 });
 
 test('空 patch 拒写', () => {
