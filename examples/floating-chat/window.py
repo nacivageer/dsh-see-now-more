@@ -1317,10 +1317,15 @@ class LiveGlass:
     # ---- 尺寸 ----
 
     def _shapes(self, w=None, h=None):
-        """`shapes_for` 的带 pad 版本：所有布局都要走它，否则「关联变更」行一开就错位。"""
+        """`shapes_for` 的带 pad 版本：所有布局都要走它，否则「关联变更」行一开就错位。
+
+        2026-12-06：**展开那一截也要带上** —— 不然 `_layout` 里的重算会把输入框
+        改回 54 高（窗已经长高了，多出来的空间就跑到消息区去，看着像"展开的是气泡"）。
+        """
         pad = getattr(self, "_pad", 0)
         return shapes_for(self._geo.width if w is None else w,
-                          self._geo.height if h is None else h, pad)
+                          self._geo.height if h is None else h, pad,
+                          getattr(self, "_input_extra", 0))
 
     def _initial_geometry(self, geo, bump: bool = False):
         sw, sh = self._sw, self._sh
@@ -5973,6 +5978,9 @@ class LiveGlass:
         """
         c = self.canvas
         w, h = self._geo.width, self._geo.height
+        # 输入框聚焦展开的那一截不算"底部"：这一行和分割线都跟着**没展开**的高度走，
+        # 否则输入框长高时它们会被顶着往下挪、压进输入框里（2026-12-06）。
+        h -= getattr(self._geo, "input_extra", 0)
         # 自己那几样先删掉再画：这个函数会被「回到最新」的显隐单独重调，
         # 不删就会一层层叠上去（2026-11-06）
         try:
@@ -6082,6 +6090,8 @@ class LiveGlass:
         if getattr(self, "_expanded", None) is not None:
             return
         w, h = self._geo.width, self._geo.height
+        # 同上：底栏这些贴件都按"没展开"的高度算（2026-12-06）
+        h -= getattr(self._geo, "input_extra", 0)
         f9 = self.fonts.get(9)
         x0 = float(getattr(self, "_hist_hint_end", 0) or 0) + 16
         right_limit = getattr(self, "_price_chip_x0", None)
@@ -6160,6 +6170,8 @@ class LiveGlass:
             return
         text, peak = info
         w, h = self._geo.width, self._geo.height
+        # 同上：价格标签贴在底栏那一行，别跟着输入框展开往下跑（2026-12-06）
+        h -= getattr(self._geo, "input_extra", 0)
         f9 = self.fonts.get(9)
         chip_w = f9.measure(text) + 34
         x1 = w - 36
@@ -8938,7 +8950,8 @@ class LiveGlass:
         self._pause.clear()
         self._rebuild_at = time.perf_counter()
         if TRACE:
-            print(f"[trace] rebuild {w}x{h} geo={(t1 - t0) * 1000:.1f}ms "
+            print(f"[trace] rebuild {w}x{h} extra={getattr(self, '_input_extra', 0)} "
+                  f"input={self._geo.input_shape[:4]} geo={(t1 - t0) * 1000:.1f}ms "
                   f"frame={(t2 - t1) * 1000:.1f}ms layout={(t3 - t2) * 1000:.1f}ms",
                   flush=True)
 
