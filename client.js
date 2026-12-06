@@ -336,7 +336,7 @@ window.__ModuleLoader__.load({
      * DSH 设置页的 `settings.section` 内容（2026-12-06 改向：**只读**）。
      *
      * 为什么不放键编辑：`see-now.json` 里的阈值 / 门槛是开发者调参面，不是成品用户的
-     * 设置（见 `docs/tasks/dsh-settings-page.md` 的「为什么改向」）。这一页回答三个问题：
+     * 设置。这一页回答三个问题：
      * 现在是什么版本、配置在哪、窗和依赖在不在。
      */
     function SettingsPage({ t }) {

@@ -7,7 +7,7 @@
  * 窗口自己（`append_user`）和插件的 `mirrorAssistantText`。于是用户切回 DSH
  * 主窗聊天时，浮窗回看只有 assistant 半边 —— 像它一个人在自言自语。
  *
- * ## 做法（完整方案见 `docs/tasks/session-mirror-quote.md`）
+ * ## 做法
  *
  * - **复用 `chat.jsonl`**，条目带 `origin:"dsh"`；四个消费者用
  *   `chat.js` 的 `isFloatUserEntry` 过滤，不新开第二条流。

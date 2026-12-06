@@ -9,7 +9,7 @@
  * - `省图力度`：`imageTrigger` / `imageKeep` 是同一个机制的两半，能说成一句人话；
  * - `闲置自动闭眼`：`idleCaptureMin` 单一键，防的是 `start` 完忘了 `stop`。
  *
- * 不做的（2026-12-06 定，见 `docs/tasks/dsh-settings-page.md`）：
+ * 不做的（2026-12-06 定）：
  * - 「陪看时长」：`maxAutonomousWakes` 是**次数**、`idleStopMin` 只在**没开窗**时判，
  *   两条线语义不同，合成一个时长会被 pace（尤其游戏模式）带偏。
  * - `tierCurve` / `missedGapSec` / `speakCondenseAt` / `listen` 的引擎参数：纯调参面。

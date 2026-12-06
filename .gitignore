@@ -5,6 +5,9 @@ node_modules/
 __pycache__/
 *.py[cod]
 
+# ---- 内部施工记录：只在本地，不进公开仓 ----
+docs/tasks/
+
 # ---- 本地备份、临时目录、调试产物（体积大或可重建） ----
 .backup/
 .tmp/

@@ -6,8 +6,7 @@
 
     formatQuoteText("a\\nb") == "> a\\n> b"
 
-（DSH 的实现：统一 CRLF → 按 `\\n` 切 → 每行前缀 `> ` → 拼回；见任务书
-`docs/tasks/session-mirror-quote.md` 的「编码」节。）
+（DSH 的实现：统一 CRLF → 按 `\\n` 切 → 每行前缀 `> ` → 拼回。）
 
 另外两个函数给窗口用：
 

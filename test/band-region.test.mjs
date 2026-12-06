@@ -1,7 +1,7 @@
 /**
  * band-region.test.mjs — 字幕条带图认字幕框（`preset:"subtitle"` + `text.region`）。
  *
- * 任务书：`docs/tasks/subtitle-preset-region.md`。这里测的是**裁哪一块**：
+ * 这里测的是**裁哪一块**：
  * 框 → 按框的像素矩形；没框 / 框坏 / 框太矮 → 退回默认带，且原因不许吞掉。
  * 叠图（最多 4 条、带内差分）不在这条测试的范围里。
  */

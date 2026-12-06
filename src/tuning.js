@@ -583,7 +583,7 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
    * 档位阈值表（`tierCurve`）：两套里选一套，认不出的值退回 `docx` 并报出来。
    *
    * 上游还有第三个值 `custom`（自填 7 个帧/秒的阈值），**故意没搬**：`perceptual` 还没在
-   * 本机真实素材上出过数，先不开这条后门（见 `docs/tasks/upstream-2x-gap.md` 的 P1-B）。
+   * 本机真实素材上出过数，先不开这条后门。
    */
   let tierCurve = TUNING_DEFAULTS.tierCurve;
   if (raw.tierCurve !== undefined) {

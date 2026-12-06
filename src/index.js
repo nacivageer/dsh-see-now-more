@@ -737,8 +737,7 @@ async function registerAll(ctx) {
   disposers.push(() => offload.dispose());
   /**
    * **浮窗镜像主窗用户消息**（2026-11-26）：`chat.jsonl` 加 `origin:"dsh"` 条目，
-   * 四个消费点用 `isFloatUserEntry` 挡住。方案与边界见
-   * `docs/tasks/session-mirror-quote.md`；开关是 `see-now.json` 的 `mirror` 段。
+   * 四个消费点用 `isFloatUserEntry` 挡住；开关是 `see-now.json` 的 `mirror` 段。
    */
   const mirror = createSessionMirror({ ctx, log, config: tuning.mirror });
   disposers.push(() => mirror.dispose());
@@ -3343,8 +3342,7 @@ async function registerAll(ctx) {
   /**
    * 设置页的只读状态（`GET /api/see-now-more/status`，2026-12-06）。
    *
-   * 只读：`see-now.json` 里的阈值是开发者调参面，不是用户设置（见
-   * `docs/tasks/dsh-settings-page.md` 的「为什么改向」）。页面只显示「现在是什么」。
+   * 只读：`see-now.json` 里的阈值是开发者调参面，不是用户设置。页面只显示「现在是什么」。
    *
    * Python 探测要真跑一次 `import pyaudiowpatch, numpy`（每个候选 800ms 上限），
    * 所以缓存 5 分钟：状态页是「打开时看一眼」，不是监视线程。
