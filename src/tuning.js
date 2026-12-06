@@ -223,9 +223,19 @@ function readListen(raw) {
   }
   const num = (key, min, max) => {
     if (src[key] === undefined) return;
-    const v = clampNum(src[key], min, max, out[key]);
-    if (v !== out[key]) bad.push(`listen.${key} 必须在 ${min}–${max} 之间（秒）`);
-    out[key] = v;
+    /**
+     * **比的是原值合不合法，不是「规范化后等不等于默认」**（2026-12-06 修）。
+     *
+     * 旧写法 `clampNum(...)` 后比 `v !== out[key]`：任何**合法但非默认**的值
+     * （比如 silence 0.6、maxSeg 6）都会被报成「必须在区间内」——设置页第一次
+     * 把 warnings 显示出来时才看见。手改配置的人一直没察觉，因为这条只进日志。
+     */
+    const n = Number(src[key]);
+    if (Number.isFinite(n) && n >= min && n <= max) {
+      out[key] = n;
+      return;
+    }
+    bad.push(`listen.${key} 必须在 ${min}–${max} 之间（秒）`);
   };
   num('liveMin', 0.8, 6);
   num('liveStep', 0.4, 4);
@@ -233,9 +243,11 @@ function readListen(raw) {
   num('maxSeg', 0.8, 15);
 
   if (src.pollMs !== undefined) {
-    const v = clampInt(src.pollMs, 50, 1000, out.pollMs);
-    if (v !== out.pollMs) bad.push('listen.pollMs 必须是 50–1000 的整数（毫秒）');
-    out.pollMs = v;
+    // 同 `num()`：比原值合不合法。旧写法在「越界退回的值恰好等于默认」时静默放过
+    // ——pollMs 写 5 → clampInt 回 100 = 默认，`v !== out.pollMs` 为假，一条 warning 都没有。
+    const n = Number(src.pollMs);
+    if (Number.isInteger(n) && n >= 50 && n <= 1000) out.pollMs = n;
+    else bad.push('listen.pollMs 必须是 50–1000 的整数（毫秒）');
   }
   // 快照间隔必须小于强切上限，否则一遍都发不出来
   if (out.live && out.liveStep > out.maxSeg) {
