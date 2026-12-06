@@ -510,6 +510,7 @@ window.__ModuleLoader__.load({
                   ? h('span', { className: 'dsh-sn-set__custom' }, tr('settings.custom'))
                   : null,
               ),
+              b.effect ? h('div', { className: 'dsh-sn-set__note' }, b.effect) : null,
             )),
             h('div', { className: 'dsh-sn-set__row' },
               h('button', {

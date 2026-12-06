@@ -29,12 +29,13 @@
 export const BUNDLES = Object.freeze([
   {
     id: 'offload',
-    label: '省图力度',
-    hint: '会话历史里的截图涨到上限就一次性省到保留数；关 = 不省',
+    label: '旧截图自动省略',
+    hint: '会话历史里的截图涨到左边的数，就省到右边（旧图不再进请求）',
+    effect: '保存后 30 秒内被读到；等历史截图涨到触发线才会动手，不会立刻看到变化',
     options: [
       { value: 'off', label: '关', patch: { imageTrigger: 0 } },
-      { value: 'light', label: '轻', patch: { imageTrigger: 300, imageKeep: 100 } },
-      { value: 'heavy', label: '重', patch: { imageTrigger: 150, imageKeep: 50 } },
+      { value: 'light', label: '300→100', patch: { imageTrigger: 300, imageKeep: 100 } },
+      { value: 'heavy', label: '150→50', patch: { imageTrigger: 150, imageKeep: 50 } },
     ],
     /**
      * 反推当前档。对不上任何一档 = `null`（页面上显示「自定义」，不悄悄改回去）。
@@ -52,6 +53,7 @@ export const BUNDLES = Object.freeze([
     id: 'idle',
     label: '闲置自动闭眼',
     hint: '起了裸采集（start 完忘了 stop）且没人取图时，闲置几分钟自己停；防 ffmpeg 一直抓到 DSH 退出',
+    effect: '保存后要重启 DSH 才生效；等裸采集闲置满 5 分钟才会停',
     options: [
       { value: 'on', label: '开（5 分钟）', patch: { idleCaptureMin: 5 } },
       { value: 'off', label: '关', patch: { idleCaptureMin: 0 } },
@@ -97,6 +99,7 @@ export function bundlesSnapshot(values) {
     id: bundle.id,
     label: bundle.label,
     hint: bundle.hint,
+    effect: bundle.effect,
     value: bundle.match(values),
     options: bundle.options.map(({ value, label }) => ({ value, label })),
   }));
