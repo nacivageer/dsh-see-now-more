@@ -67,7 +67,8 @@ export function seeNowToolSpec() {
       + '`see_now` until asked.\n'
       + '- **Master switch.** `reason:"disabled-by-user"` = screen reading is off: not a fault, no '
       + 'parameter reopens it — only they can (「本插件设置」→「屏幕读取」).\n'
-      + '- **`say` is the only text the user sees and hears when you say it**; your normal reply is '
+      + '- **`say` is the only text the user sees when you say it**; whether they hear it follows the '
+      + 'speech scope (`notify` / `off` do not speak it). Your normal reply is '
       + 'appended to the window log, never spoken. Never claim the conversation is not recorded — it is.\n'
       + '- They watch the same screen repeatedly: do not narrate, do not repeat yourself; silence is fine.\n'
       + '- Cannot read something (small text, filename, menu)? Do not guess — retry with `quality:"high"`.\n'
@@ -116,7 +117,7 @@ export function seeNowToolSpec() {
       },
       say: {
         type: 'string',
-        description: '用户此刻唯一看得见也听得见的话：一条气泡 + 朗读一次。一次说 2–3 句，别为补一句再调一次。'
+        description: '用户此刻唯一看得见的话：一条气泡；能不能听见由「朗读范围」决定（固定句提示 / 关 不念内容）。一次说 2–3 句，别为补一句再调一次。'
           + '**加粗只影响气泡，不影响朗读**；语音只认语气标记：`〔…〕`（或 `【…】`，一段里最多两处）标重读、'
           + '`‖` 换气口（短顿，不是逗号）、`~` 拖音；开头 `【急】` / `【柔】` 让整句更快 / 更慢。'
           + '「（发抖）」这类表演提示不念；标记只影响念法，气泡里不显示。',

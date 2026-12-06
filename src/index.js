@@ -2152,7 +2152,22 @@ async function registerAll(ctx) {
       const sayAllowed = Boolean(said)
         && (!boundNow || !callerSession || callerSession === boundNow);
       if (sayAllowed) {
-        try { appendSpoken('assistant', saidShown ?? said); } catch { /* 写不进不影响看屏幕 */ }
+        /**
+         * `say` 也跟「朗读范围」（2026-12-06 用户定）：它原来是上游的「唯一看得见也听得见的话」，
+         * 本仓后来加的朗读范围没管到它，于是选了「固定句提示」照样念正文。
+         *
+         * - `off`：不念；
+         * - `notify`：念固定句（`NOTIFY_VARIANTS` 本来就是「我发了消息，你看一眼」，
+         *   对 say 也成立——第一版我误以为是系统通知，改错了，用户指出来）；
+         * - `reaction` / `full`：念正文（say 本来就是模型主动说的短句）。
+         *
+         * 气泡永远写正文，只是出声内容按档位换。
+         */
+        const sayScope = speakScopeNow();
+        if (sayScope !== 'off') {
+          void speakFixedLine(sayScope === 'notify' ? notifyLine() : (saidShown ?? said), 'say');
+        }
+        try { appendSpoken('assistant', saidShown ?? said, { speak: false }); } catch { /* 写不进不影响看屏幕 */ }
         clearInterjected();
       } else if (said) {
         log(`别的会话（${callerSession}）的 say 没写进窗：这个窗绑的是 ${boundNow}`);

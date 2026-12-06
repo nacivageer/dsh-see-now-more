@@ -90,3 +90,18 @@ test('模型侧体积在预算内', () => {
     `see_now 的定义 ${size} 字符，超过预算 ${SPEC_BUDGET_CHARS}：`
     + '这份文字每一步都在前缀里重发（每 1,000 token ≈ 全历史 ¥1.4），长文放 docs');
 });
+
+/**
+ * 2026-12-06：`say` 跟随朗读范围（用户指出「选了固定句提示，窗里回的话仍被念正文」）。
+ *
+ * 这条守两头：说明里不能再说「听得见」（模型据此做的承诺会打脸），实现必须按范围决定发声。
+ */
+test('`say` 跟朗读范围：描述与实现都不许写回「一律听得见」', () => {
+  const desc = spec.parameters.say.description;
+  assert.match(desc, /朗读范围/, 'say 的说明没提朗读范围，模型会以为它总能被听见');
+  assert.ok(!desc.includes('看得见也听得见'), 'say 又写成「看得见也听得见」了');
+  assert.match(INDEX, /sayScope === 'notify' \? notifyLine\(\)/,
+    'notify 档没把 say 换成固定句（NOTIFY_VARIANTS 本来就是「我发了消息，你看一眼」）');
+  assert.match(INDEX, /appendSpoken\('assistant', saidShown \?\? said, \{ speak: false \}\)/,
+    'say 的写盘不该带发声：出声已经交给 speakFixedLine 按档位处理');
+});
