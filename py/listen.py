@@ -27,16 +27,22 @@ ffmpeg 的 dshow 也走不通：这台机器 dshow 枚举不到"立体声混音"
 2. **先混单声道再降采样**。把 `reshape(-1, 3).mean()` 一步做完会因双声道相位抵消，
    ASR 只认出"嗯。"。顺序必须是 `reshape(-1, ch).mean(1)` → 3 点箱式平均。
 3. **它听得见自己**。AI 用 TTS 念台词 → 音箱出声音 → 回环收回去 → 转成"视频里的台词"。
-   所以每段落盘前查一次 `quiet-until.json`（`say` / `cue` 念之前会占住这个窗口）。
+   旧办法是每段落盘前查一次 `quiet-until.json`（`say` / `cue` 念之前会占住这个窗口），
+   **但那等于每念一句就整段不听**：40 字聋 16 秒，视频台词和用户说话一起丢。
+   所以有了 `--source process`（见 `procloopback.py`）：只抓目标进程树，TTS 从别的进程
+   出来根本进不来，于是进程模式下**不再读静音窗口**（`TTS_GATE = False`）。
+   设备回环仍是默认的兜底，那条路继续用窗口。
 
 ## 用法
 
     python listen.py --out ~/.dsh/see-now/audio
     python listen.py --out ... --device "耳机 (Realtek(R) Audio) [Loopback]"
+    python listen.py --out ... --source process --process chrome      # 只抓 Chrome 那棵树
     python listen.py --out ... --list-devices
     python listen.py --out ... --silence 0.35 --max-seg 8
 
-依赖：`pip install pyaudiowpatch numpy`。装不上就退出码 2，上层据此静默降级（只看图，无字幕）。
+依赖：设备回环要 `pip install pyaudiowpatch`，两种模式都要 `numpy`。
+进程回环是纯 ctypes（Win10 2004+），不需要 pyaudiowpatch。
 
 输出：每句话一个 `seg-<epochMs>.wav`（16k 单声道 PCM16），`epochMs` 是**这句话开头**的
 墙上时间 —— 这是全链路唯一的时间码来源，Node 侧靠它把台词对到画面帧上。
@@ -49,6 +55,7 @@ import os
 import queue
 import signal
 import sys
+import threading
 import time
 import wave
 
@@ -64,11 +71,12 @@ except ImportError:
     sys.stderr.write("缺 numpy：pip install numpy\n")
     raise SystemExit(2)
 
+# pyaudiowpatch 只有**设备回环**用得上；进程回环是纯 ctypes，不需要它。
+# 所以这里不再一进门就退：缺包只在真要用设备回环时（`_open_device`）报错。
 try:
     import pyaudiowpatch as pa
 except ImportError:
-    sys.stderr.write("缺 pyaudiowpatch：pip install pyaudiowpatch\n")
-    raise SystemExit(2)
+    pa = None
 
 
 # 目标格式。16k 单声道是 ASR（paraformer / SenseVoice）的标准输入。
@@ -105,9 +113,18 @@ def log(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
+_EMIT_LOCK = threading.Lock()
+
+
 def emit(obj):
-    """给 Node 侧的一行 JSON（诊断用；真正的产物是磁盘上的 wav）。"""
-    print(json.dumps(obj, ensure_ascii=False), flush=True)
+    """给 Node 侧的一行 JSON（诊断用；真正的产物是磁盘上的 wav）。
+
+    **加锁**：进程回环的读取线程也会发事件（目标退出 / 重连），两行 JSON 交错着写，
+    Node 侧只会把那一行当成坏 JSON 丢掉。
+    """
+    line = json.dumps(obj, ensure_ascii=False)
+    with _EMIT_LOCK:
+        print(line, flush=True)
 
 
 def watch_out_dir():
@@ -119,6 +136,11 @@ def watch_out_dir():
 
 
 QUIET_FILE = os.environ.get("DSH_QUIET_FILE") or os.path.join(watch_out_dir(), "quiet-until.json")
+
+#: 「静音窗口」总闸。**只有设备回环那条路需要它**：设备回环里 AI 的 TTS 和视频
+#: 混在同一条流上，分不开，只能整段不听。进程回环生效后 TTS 根本进不来，
+#: 窗口只会误杀真实台词 —— 那时把它关掉（`main()` 里按声源设）。
+TTS_GATE = True
 
 
 def quiet_until_ms():
@@ -137,7 +159,11 @@ def tts_busy(at_ms=None):
     不给就按"此刻"判。**为什么不能只看此刻**：段落盘发生在说完之后，
     一句话正好跨过窗口末尾时，"此刻"已经出了窗口，但它的前半段还是 AI 的声音
     （实测：窗口还剩 0.25 秒时落盘，整段被当成视频台词收了进去）。
+
+    `TTS_GATE` 关掉时恒为 False（进程回环模式）。
     """
+    if not TTS_GATE:
+        return False
     until = quiet_until_ms()
     if not until:
         return False
@@ -147,6 +173,9 @@ def tts_busy(at_ms=None):
 
 
 def list_devices():
+    if pa is None:
+        sys.stderr.write("缺 pyaudiowpatch：pip install pyaudiowpatch\n")
+        raise SystemExit(2)
     p = pa.PyAudio()
     try:
         rows = []
@@ -647,10 +676,147 @@ def write_acoustic(path, meter):
         pass
 
 
+# ------------------------------------------------------------------ 进程回环声源
+
+#: 队列里的哨兵：目标进程彻底没了、也不重连。主循环看到它就收工（走 finally 收尾）。
+_SOURCE_LOST = object()
+
+#: 目标退出后重连的时间预算（秒）。Chrome 重启通常 3~8 秒就回来；游戏退了就不回来了。
+_RECONNECT_SECONDS = 30.0
+
+
+class ProcessSource:
+    """进程回环的读取线程：解析目标 → 打开 → 不断把 16k 块塞进主循环的队列。
+
+    为什么整条命都在一条线程里：`CoInitializeEx` / `CoUninitialize` 是**按线程**算的，
+    开在这条线程、读在这条线程、关也在这条线程，才不会把 COM 的引用计数配错。
+
+    目标进程退出（Chrome 关了、游戏退了）：按名字重解析 `_RECONNECT_SECONDS` 秒；
+    还不回来就丢一个 `_SOURCE_LOST` 哨兵让主循环收尾 —— **不静默回落到设备回环**：
+    那会把 TTS 重新放进来，而用户看不出"为什么突然又开始听见自己"。
+    """
+
+    def __init__(self, process_name, q, exclude_pids=()):
+        self.process_name = (process_name or "").strip() or None
+        self.q = q
+        self.exclude_pids = set(exclude_pids)
+        self.ready = threading.Event()
+        self.ok = False
+        self.reason = None
+        self.name = None
+        self.label = None
+        self.pid = None
+        self._name = None
+        self._cap = None
+        self._mod = None
+
+    # -- 生命周期 --
+    def start(self, wait=8.0):
+        threading.Thread(target=self._run, name="procloopback", daemon=True).start()
+        self.ready.wait(wait)
+        return self.ok
+
+    def _resolve(self):
+        """要抓的进程。显式给了名字就只认它；自动挑过的话，重连时先认回那一个。"""
+        mod = self._mod
+        want = self.process_name or self._name
+        if want:
+            pids = mod.find_pids(want)
+            if pids:
+                return {"pid": pids[0], "name": mod.pid_name(pids[0])}
+            if self.process_name:
+                return None
+        return mod.auto_target(exclude_pids={os.getpid(), *self.exclude_pids})
+
+    def _open(self):
+        target = self._resolve()
+        if not target:
+            self.reason = (f"找不到进程 {self.process_name}" if self.process_name
+                           else "没找到正在出声的进程（可以用 --process 指定）")
+            return False
+        pid = int(target["pid"])
+        name = target.get("name") or f"pid {pid}"
+        try:
+            cap = self._mod.ProcessLoopback(pid)
+            cap.open()
+        except Exception as exc:
+            self.reason = f"进程回环激活失败（{name}）：{exc}"
+            return False
+        self._cap = cap
+        self.pid = pid
+        self._name = name
+        self.name = name
+        self.label = f"{name} (pid {pid})"
+        return True
+
+    def _run(self):
+        try:
+            import procloopback as mod      # ctypes + wintypes：只有真要用才 import
+        except Exception as exc:            # 非 Windows / 文件不在
+            self.reason = f"procloopback 不可用：{exc}"
+            self.ready.set()
+            return
+        self._mod = mod
+        try:
+            if not self._open():
+                self.ready.set()
+                return
+            self.ok = True
+            self.ready.set()
+            self._pump()
+        finally:
+            if self._cap is not None:
+                try:
+                    self._cap.close()
+                except Exception:
+                    pass
+                self._cap = None
+
+    def _pump(self):
+        mod = self._mod
+        while True:
+            try:
+                blocks = self._cap.read(timeout=0.1)
+            except Exception as exc:        # TargetGone / 读挂了（设备被拔、COM 出错）
+                self._reconnect(exc)
+                if self._cap is None:
+                    return
+                continue
+            for b in blocks:
+                if len(b):
+                    self.q.put((time.time(), b))
+
+    def _reconnect(self, exc):
+        emit({"event": "source-gone", "reason": str(exc)[:200], "pid": self.pid})
+        log(f"目标进程没了（{exc}），{int(_RECONNECT_SECONDS)} 秒内重连…")
+        try:
+            self._cap.close()
+        except Exception:
+            pass
+        self._cap = None
+        deadline = time.monotonic() + _RECONNECT_SECONDS
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            if self._open():
+                emit({"event": "source-reopen", "name": self.label, "pid": self.pid})
+                log(f"重新抓上 {self.label}")
+                return
+        emit({"event": "source-lost", "reason": self.reason or "目标进程退出", "pid": self.pid})
+        log(f"目标进程没回来，停止听声音：{self.reason}")
+        self.q.put(_SOURCE_LOST)
+
+
 def main():
+    global TTS_GATE
     ap = argparse.ArgumentParser(description="抓系统回环声音，按静音断句落成 16k wav")
     ap.add_argument("--out", required=False, help="wav 输出目录（seg-<epochMs>.wav）")
     ap.add_argument("--device", default=None, help="回环设备名的一部分（默认：系统默认输出的回环）")
+    ap.add_argument("--source", choices=("auto", "device", "process"), default="auto",
+                    help="声源：auto = 先试进程回环、失败回落整机；device = 整机回环；"
+                         "process = 只抓目标进程树（起不来就退出，不回落）")
+    ap.add_argument("--process", default=None,
+                    help="进程名（如 chrome / chrome.exe）。只和 --source auto|process 一起用；"
+                         "不给就自动挑当前正在出声的进程")
     ap.add_argument("--silence", type=float, default=0.35, help="静音多久算一句说完（秒）")
     ap.add_argument("--max-seg", type=float, default=3.0, help="一句话最长多少秒，超了强切")
     ap.add_argument("--pre", type=float, default=0.25, help="预卷：开口前多收多少秒")
@@ -675,29 +841,66 @@ def main():
     # 上层是 SIGTERM 收工的：不接这个信号的话 finally 不会跑，正在说的那半句就丢了
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
-    p = pa.PyAudio()
+    p = None
+    stream = None
     try:
-        dev = pick_device(p, args.device)
-        sr = int(dev["defaultSampleRate"])
-        ch = int(dev["maxInputChannels"])
-        emit({"event": "device", "name": dev["name"], "rate": sr, "channels": ch})
-
-        # 设备原生格式打开（WASAPI 共享模式不接受别的采样率），降采样自己做。
+        # ---- 选声源：进程回环优先，起不来再回落整机回环（--source auto） ----
         #
-        # **必须用回调 + 队列，不能用阻塞 read**：静音段 loopback 一个字节都不推，
-        # `stream.read()` 会一直挂着（实测想读 4 秒、实际卡了 19 秒才返回），
-        # 主循环没有机会跑 tick，那"说完了"就永远判不出来。
+        # 队列两边共用：设备回环由 pyaudio 回调往里放**原生采样率**的块，进程回环由
+        # `ProcessSource` 的线程放 **16k 单声道**的块 —— 下游统一当成"喂给 Segmenter 的料"。
+        #
+        # 放在 try 里是为了 `--source process` 起不来时走 finally：pid 文件要收掉。
         q = queue.Queue()
-        ratio = max(1, int(round(sr / SR)))
+        sr, ch, ratio = SR, 1, 1
+        source_mode = "device"
+        source_fallback = None
+        source_name = None
+        if args.source in ("auto", "process"):
+            proc_src = ProcessSource(args.process, q)
+            if proc_src.start():
+                source_mode = "process"
+                source_name = proc_src.name
+                TTS_GATE = False   # 进程回环里根本没有自己的声音，窗口只会误杀真实台词
+            elif args.source == "process":
+                log(f"进程回环起不来：{proc_src.reason}")
+                raise SystemExit(1)
+            else:
+                source_fallback = proc_src.reason
+                log(f"进程回环起不来（{proc_src.reason}），回落整机回环")
 
-        def on_audio(in_data, frame_count, time_info, status):
-            raw = np.frombuffer(in_data, dtype=np.float32).copy()
-            q.put((time.time(), raw))
-            return (None, pa.paContinue)
+        if source_mode == "device":
+            if pa is None:
+                sys.stderr.write("缺 pyaudiowpatch：pip install pyaudiowpatch\n")
+                raise SystemExit(2)
+            p = pa.PyAudio()
+            dev = pick_device(p, args.device)
+            sr = int(dev["defaultSampleRate"])
+            ch = int(dev["maxInputChannels"])
+            source_name = dev["name"]
 
-        stream = p.open(format=pa.paFloat32, channels=ch, rate=sr, input=True,
-                        input_device_index=dev["index"], frames_per_buffer=1024,
-                        stream_callback=on_audio)
+            # 设备原生格式打开（WASAPI 共享模式不接受别的采样率），降采样自己做。
+            #
+            # **必须用回调 + 队列，不能用阻塞 read**：静音段 loopback 一个字节都不推，
+            # `stream.read()` 会一直挂着（实测想读 4 秒、实际卡了 19 秒才返回），
+            # 主循环没有机会跑 tick，那"说完了"就永远判不出来。
+            ratio = max(1, int(round(sr / SR)))
+
+            def on_audio(in_data, frame_count, time_info, status):
+                raw = np.frombuffer(in_data, dtype=np.float32).copy()
+                q.put((time.time(), raw))
+                return (None, pa.paContinue)
+
+            stream = p.open(format=pa.paFloat32, channels=ch, rate=sr, input=True,
+                            input_device_index=dev["index"], frames_per_buffer=1024,
+                            stream_callback=on_audio)
+
+        # 设备已开 / 进程回环已连上才报：Node 侧拿这一行当"真的在听"的凭据
+        opened = {"event": "device", "name": source_name, "rate": sr, "channels": ch,
+                  "source": source_mode,
+                  **({"fallback": source_fallback} if source_fallback else {})}
+        if source_mode == "process":
+            opened["pid"] = proc_src.pid
+        emit(opened)
         seg = Segmenter(silence=args.silence, max_seg=args.max_seg,
                         pre=args.pre, min_seg=args.min_seg, thr=args.thr,
                         live_min=(args.live_min if args.live else 0.0),
@@ -718,6 +921,8 @@ def main():
 
         def drop_ratio(x):
             nonlocal carry
+            if ratio <= 1:            # 进程回环直接就是 16k：别再多一遍 reshape
+                return x
             cat = np.concatenate([carry, x]) if carry.size else x
             n = len(cat) // ratio * ratio
             if n == 0:
@@ -754,15 +959,20 @@ def main():
                 write_wav(os.path.join(args.out, name), audio)
                 emit({"event": "live", "at": round(t0, 3), "dur": round(len(audio) / SR, 2)})
 
-        stream.start_stream()
+        if stream is not None:
+            stream.start_stream()
         while True:
             try:
                 # 20ms 而不是 50：静音期没有数据块，`tick()` 的粒度就是这个超时 ——
                 # 它直接计进"说完 → 判定说完"的延迟里。
-                wall, raw = q.get(timeout=0.02)
+                item = q.get(timeout=0.02)
             except queue.Empty:
-                wall, raw = None, None
-            if raw is not None:
+                item = None
+            if item is _SOURCE_LOST:
+                log("声源没了，收工")
+                break
+            if item is not None:
+                wall, raw = item
                 x = raw.reshape(-1, ch).mean(axis=1) if ch > 1 else raw
                 block = drop_ratio(x)
                 meter.push(wall, block)          # 音量条：顺手记，不额外解码
@@ -802,11 +1012,13 @@ def main():
         except Exception:
             pass
         try:
-            stream.stop_stream(); stream.close()
+            if stream is not None:
+                stream.stop_stream(); stream.close()
         except Exception:
             pass
         try:
-            p.terminate()
+            if p is not None:
+                p.terminate()
         finally:
             # 退出就把自己的 pid 文件收掉：留在盘上只会让下一次 stop() 去杀一个
             # 已经不存在（或者被系统复用）的 pid

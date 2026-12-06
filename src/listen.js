@@ -397,11 +397,18 @@ export function markSpeaking(text, { env = process.env, extraMs = 1200 } = {}) {
 
 // ------------------------------------------------------------------ Python
 
-const PY_PROBE = 'import pyaudiowpatch, numpy';
+/** 设备回环要 pyaudiowpatch；进程回环是纯 ctypes，只要 numpy。 */
+const PY_PROBE_DEVICE = 'import pyaudiowpatch, numpy';
+const PY_PROBE_PROCESS = 'import numpy';
 
-/** 这个解释器有没有抓回环要的两个包（真跑一次 import，名字像没用）。 */
-export function canListen(python) {
-  const r = spawnSync(python, ['-c', PY_PROBE], { timeout: 8000, windowsHide: true, stdio: 'ignore' });
+/**
+ * 这个解释器能不能跑 `listen.py`（真跑一次 import，名字像没用）。
+ *
+ * `needDevice: false` 只在 `listen.source = 'process'` 时用：那条路不碰 pyaudiowpatch。
+ */
+export function canListen(python, { needDevice = true } = {}) {
+  const probe = needDevice ? PY_PROBE_DEVICE : PY_PROBE_PROCESS;
+  const r = spawnSync(python, ['-c', probe], { timeout: 8000, windowsHide: true, stdio: 'ignore' });
   return r?.status === 0;
 }
 
@@ -473,7 +480,7 @@ export function killListenTree(pid, {
  * 注意 **window.py 用的那个解释器未必有 pyaudiowpatch**（商店版 Python 往往没有），
  * 所以这里不看 tkinter，只看能不能 import。
  */
-export function findListenPython({ env = process.env } = {}) {
+export function findListenPython({ env = process.env, source = 'auto' } = {}) {
   const cfg = readJson(join(dshHome(env), 'see-window.json'));
   const list = [
     env.DSH_SEE_PYTHON,
@@ -482,8 +489,10 @@ export function findListenPython({ env = process.env } = {}) {
     env.DSH_FLOAT_PYTHON,
     ...(process.platform === 'win32' ? ['python.exe', 'pythonw.exe'] : ['python3', 'python']),
   ].filter(Boolean);
+  // `process` 只走 ctypes + numpy；`auto` 可能回落到设备回环，所以仍按"两样都要"挑。
+  const needDevice = source !== 'process';
   for (const py of [...new Set(list)]) {
-    if (canListen(py)) return py;
+    if (canListen(py, { needDevice })) return py;
   }
   return null;
 }
@@ -988,6 +997,37 @@ export function createAudioEvents({ log = () => {}, cooldownMs = 150_000, now = 
 // ------------------------------------------------------------------ 主体
 
 /**
+ * Python 的 `device` 事件 → status 里那个声源描述。**契约在这一行**：
+ * `source` 字段只有 Python 写，Node 只翻译，不自己猜"大概是进程模式吧"。
+ */
+export function sourceFromEvent(ev) {
+  if (ev?.event !== 'device') return null;
+  return {
+    mode: ev.source === 'process' ? 'process' : 'device',
+    name: ev.name ?? null,
+    fallback: ev.fallback ?? null,
+  };
+}
+
+/**
+ * `listen.py` 的启动参数：**配置 → 真的抓哪路声音**唯一的一层转译。
+ *
+ * 抽成纯函数是因为它只能在"起个真进程"里验，而真进程要音频设备 ——
+ * 参数少一个 `--process` 就变成"整机回环 + 继续装聋"，从日志上看不出来。
+ */
+export function buildListenArgs(cfg, { out = null } = {}) {
+  const args = [];
+  if (out) args.push('--out', out);
+  args.push('--source', String(cfg?.source ?? 'auto'));
+  const target = String(cfg?.targetProcess ?? '').trim();
+  if (target) args.push('--process', target);
+  args.push('--silence', String(cfg.silence), '--max-seg', String(cfg.maxSeg));
+  if (cfg.live) args.push('--live-min', String(cfg.liveMin), '--live-step', String(cfg.liveStep));
+  else args.push('--live', '0');
+  return args;
+}
+
+/**
  * @param {object} o
  * @param {object|null} o.ctx        宿主 ctx（取 speechToText）
  * @param {string} [o.dir]           wav 落盘目录（默认 `~/.dsh/see-now/audio`）
@@ -1052,6 +1092,17 @@ export function createListener({
   let fails = 0;
   let enabled = Boolean(injected);
   let reason = '没启动';
+  /**
+   * 这一轮到底从哪里听的声音，**以 Python 报的为准**（它才是真开设备/激活进程回环的那一方）。
+   * `{mode:'process'|'device', name, fallback}`。`auto` 回落时 `fallback` 带原因。
+   */
+  let sourceInfo = null;
+  /** Python 说"目标进程彻底没了"时的原话 —— 子进程随后退出，别把原因盖成「code=0」。 */
+  let lostSourceReason = null;
+  /** stdout 的行缓冲（JSON 事件可能被 chunk 切在中间）。 */
+  let stdoutBuf = '';
+  /** 最近一行 stderr：声源起不来时，原因在 Python 那里，别在外面编一个。 */
+  let lastStderr = '';
   let transcriber = injected;
   let lastSegAt = 0;
   let total = 0;
@@ -1116,6 +1167,15 @@ export function createListener({
       enabled,
       reason,
       backend: transcriber?.label ?? null,
+      /**
+       * 这一轮从哪听：`process` = 只抓目标进程树（自己的 TTS 进不来，静音窗口已关）；
+       * `device` = 整机回环；`null` = 还没开起来（Python 没报 device 事件）。
+       */
+      source: sourceInfo?.mode ?? null,
+      /** 抓的是哪个进程 / 哪块声卡 */
+      sourceName: sourceInfo?.name ?? null,
+      /** `auto` 回落时 Python 给的原因；没回落就是 null */
+      sourceFallback: sourceInfo?.fallback ?? null,
       python: python ?? null,
       dir: audioDir,
       lines: buffer.size,
@@ -1472,23 +1532,21 @@ export function createListener({
       enabled = false;
       return { ok: false, reason };
     }
-    python ??= findListenPython({ env });
+    python ??= findListenPython({ env, source: cfg.source });
     if (!python) {
-      reason = '没有能用的 Python（要 `pip install pyaudiowpatch numpy`，'
-        + '或把解释器路径写进 ~/.dsh/see-window.json 的 listenPython）';
+      reason = cfg.source === 'process'
+        ? '没有能用的 Python（进程回环只要 `pip install numpy`，'
+          + '或把解释器路径写进 ~/.dsh/see-window.json 的 listenPython）'
+        : '没有能用的 Python（要 `pip install pyaudiowpatch numpy`，'
+          + '或把解释器路径写进 ~/.dsh/see-window.json 的 listenPython）';
       enabled = false;
       return { ok: false, reason };
     }
 
     mkdirSync(audioDir, { recursive: true });
     try {
-      // 断句与快照参数全部透传给 Python —— 它们是"什么时候切一段"的唯一决定者
-      child = spawn(python, [
-        script, '--out', audioDir,
-        '--silence', String(cfg.silence),
-        '--max-seg', String(cfg.maxSeg),
-        ...(cfg.live ? ['--live-min', String(cfg.liveMin), '--live-step', String(cfg.liveStep)] : ['--live', '0']),
-      ], {
+      // 断句 / 快照 / 声源参数全部透传给 Python —— 它们是"什么时候切一段、从哪听"的唯一决定者
+      child = spawn(python, [script, ...buildListenArgs(cfg, { out: audioDir })], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         env: { ...env, DSH_VIDEO_CACHE_DIR: join(dshHome(env), 'see-now') },
@@ -1500,13 +1558,35 @@ export function createListener({
       return { ok: false, reason };
     }
 
+    sourceInfo = null;
+    lostSourceReason = null;
+    stdoutBuf = '';
+    lastStderr = '';
     child.stdout?.on('data', (d) => {
-      const s = String(d).trim();
-      if (s) log(`[listen] ${s.slice(0, 400)}`);
+      const s = String(d);
+      if (s.trim()) log(`[listen] ${s.trim().slice(0, 400)}`);
+      // 逐行读 JSON 事件：`device` 决定 status 里报哪个声源，`source-lost` 决定收工原因。
+      // 按行缓冲，chunk 切在半个对象中间时不至于吞掉整条。
+      stdoutBuf += s;
+      const lines = stdoutBuf.split(/\r?\n/);
+      stdoutBuf = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('{')) continue;
+        let ev = null;
+        try { ev = JSON.parse(line); } catch { continue; }
+        if (ev?.event === 'device') {
+          sourceInfo = sourceFromEvent(ev);
+        } else if (ev?.event === 'source-lost') {
+          lostSourceReason = `声源没了：${ev.reason ?? '目标进程退出'}`;
+        }
+      }
     });
     child.stderr?.on('data', (d) => {
       const s = String(d).trim();
-      if (s) log(`[listen] ${s.slice(-400)}`);
+      if (s) {
+        lastStderr = s.slice(-300);
+        log(`[listen] ${s.slice(-400)}`);
+      }
     });
     child.on('exit', (code) => {
       const wasEnabled = enabled;
@@ -1514,14 +1594,16 @@ export function createListener({
       enabled = false;
       if (timer) { clearInterval(timer); timer = null; }
       if (wasEnabled) {
-        reason = `采集进程退出了（code=${code}）`;
+        reason = lostSourceReason ?? `采集进程退出了（code=${code}）`;
         log(reason);
       }
     });
 
-    // 等它把设备打开：不确认就报"在听"，用户会以为功能开了其实一句都没录（踩过）
+    // 等它把设备打开：不确认就报"在听"，用户会以为功能开了其实一句都没录（踩过）。
+    // 进程回环要多走一步"解析目标 + 等激活回调"，`auto` 还可能先失败再回落 —— 给宽一点。
+    const waitMs = cfg.source === 'device' ? 4000 : 9000;
     const ok = await new Promise((resolve) => {
-      const t = setTimeout(() => resolve(null), 4000);
+      const t = setTimeout(() => resolve(null), waitMs);
       const onData = (d) => {
         if (!String(d).includes('"event": "device"')) return;
         clearTimeout(t);
@@ -1532,8 +1614,14 @@ export function createListener({
       child?.once('exit', () => { clearTimeout(t); resolve(false); });
     });
     if (!ok) {
-      stop('回环设备没打开（没有可用的 WASAPI loopback？）');
-      reason = '回环设备没打开 —— 这台机器抓不到系统输出的声音';
+      stop('声源没打开（设备回环 / 进程回环都没起来？）');
+      // 原因优先用 Python 那一行：进程模式下可能是"找不到进程 chrome"或"激活失败 HRESULT …"，
+      // 外面按设备回环的口径写一句会把人带去查声卡。
+      reason = lastStderr
+        ? `声源没打开：${lastStderr}`
+        : (cfg.source === 'device'
+          ? '回环设备没打开 —— 这台机器抓不到系统输出的声音'
+          : '声源没打开 —— 进程回环和目标进程都没起来（见日志）');
       return { ok: false, reason };
     }
 

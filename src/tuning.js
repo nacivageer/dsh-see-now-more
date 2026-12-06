@@ -167,7 +167,25 @@ export const LISTEN_DEFAULTS = Object.freeze({
   maxSeg: 3.0,
   /** Node 扫目录的间隔（毫秒）。直接计进延迟，200 → 100 净省 100ms。 */
   pollMs: 100,
+  /**
+   * 声源。`auto`（默认）= 先试**按进程抓**（只收目标进程树，自己的 TTS 进不来），
+   * 起不来就回落整机回环；`device` = 只抓整机回环（旧行为）；`process` = 只抓进程树，
+   * 起不来直接报错、不悄悄回落。
+   *
+   * 为什么要有它：整机回环里 AI 的 TTS 和视频混在一条流上，旧办法是**每念一句就装聋**
+   * （`quiet-until` 窗口），40 字聋 16 秒，视频台词和用户说话一起丢。按进程分轨之后
+   * 根本没有自己的声音，窗口才关得掉。
+   */
+  source: 'auto',
+  /**
+   * `source=auto|process` 时抓哪个进程（`chrome` / `chrome.exe` 都行）。
+   * 空 = 自动挑"当前正在出声、且不是播放器"的那个（排除 ffplay / breeze 这些 TTS 侧进程）。
+   */
+  targetProcess: '',
 });
+
+/** `listen.source` 的合法值。 */
+export const LISTEN_SOURCES = Object.freeze(['auto', 'device', 'process']);
 
 /** 可用节奏。和 runner.js 的 PACES 同步，但不在模块层 import（避免环形依赖）。 */
 export const PACES_KEYS = Object.freeze(['calm', 'normal', 'dense', 'game-economic']);
@@ -253,6 +271,17 @@ function readListen(raw) {
   if (out.live && out.liveStep > out.maxSeg) {
     bad.push('listen.liveStep 不能大于 maxSeg，已按 maxSeg 收窄');
     out.liveStep = out.maxSeg;
+  }
+
+  // 声源：写错就退回 auto（回落链会兜住），但要报一条 —— 静默退回最坏的情况是
+  // 用户以为开了进程分轨、其实还在整机回环里装聋。
+  if (src.source !== undefined) {
+    if (LISTEN_SOURCES.includes(src.source)) out.source = src.source;
+    else bad.push(`listen.source 只能是 ${LISTEN_SOURCES.join(' / ')}`);
+  }
+  if (src.targetProcess !== undefined) {
+    if (typeof src.targetProcess === 'string') out.targetProcess = src.targetProcess.trim();
+    else bad.push('listen.targetProcess 必须是字符串（进程名，如 chrome）');
   }
   return { listen: out, warnings: bad };
 }

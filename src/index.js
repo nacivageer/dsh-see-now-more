@@ -425,12 +425,19 @@ function listenLine(l) {
   // 看起来和"视频是默片"一模一样。
   if (l.paused) return `在听但转写停了：${l.error ?? '原因未知'}（30 秒后自动重试，音量条还在）`;
   if (l.error) return `在听（${l.backend}），但最近一次转写失败：${l.error}`;
+  // 声源：`process` 时自己的 TTS 根本进不来（静音窗口已关）；回落整机回环要写明，
+  // 否则用户会以为自己在"不漏听"的模式里，其实还在按句装聋。
+  const src = l.source === 'process'
+    ? `，声源 ${l.sourceName ?? '目标进程'}（按进程树）`
+    : (l.source === 'device' && l.sourceFallback)
+      ? `，声源整机回环（进程回环没起来：${l.sourceFallback}）`
+      : '';
   const last = l.lastSegAt ? `，最近一句 ${Math.round((Date.now() - l.lastSegAt) / 1000)}s 前` : '，还没转出过台词';
   // 延迟诊断：从"这句话开口"到"进了台词缓冲"用了多久。调快慢就看这一个数。
   const lag = l.lastLineLagMs != null ? `，上一句开口→可读 ${(l.lastLineLagMs / 1000).toFixed(1)}s` : '';
   const part = l.partials ? `，临时字幕 ${l.partials} 次` : '';
   // 声学指纹是 A 层唯一的可观测出口：它和台词是两条线，纯音乐时这里还有数。
-  return `在听（${l.backend}，累计 ${l.total} 句${last}${lag}${part}）${describeAcoustic(l.acoustic)}${describeCoverage(l.coverage)}${describeEvents(l.audioEvents)}`;
+  return `在听（${l.backend}，累计 ${l.total} 句${src}${last}${lag}${part}）${describeAcoustic(l.acoustic)}${describeCoverage(l.coverage)}${describeEvents(l.audioEvents)}`;
 }
 
 /**
