@@ -535,12 +535,14 @@ DSH 的进程树里 —— 杀完旧进程、新进程还没起来的那几秒�
 
 **要什么**：一条 WASAPI 回环（抓的是"电脑正在放什么"，不是麦克风）+ 一个转写服务。
 
-- 转写：DSH 桌面版**自带** `speechToText`（SenseVoice），不用配任何东西；
-  命令行/其他宿主就在 `~/.dsh/asr.json` 里指一个 OpenAI 兼容服务
+- 转写：**只有当宿主加载了 speech-to-text（`speechToText`，SenseVoice）时**才不用配；
+  没加载的话读 `~/.dsh/asr.json` 里指的一个 OpenAI 兼容服务
   （和 `dsh-video-storyboard` 共用同一份配置）：
   ```json
   { "baseUrl": "http://127.0.0.1:8000/v1", "key": "local-key", "model": "paraformer-zh-2024-03-09" }
   ```
+  两者都没有就只降级成「没字幕」——采集、看图、聊天都照常。设置页的状态区会显示
+  `ASR ✓ / ✗`，就是探这一项（`ctx.get('speechToText')`，不需要 `inject`）。
 - 抓声音：`pip install pyaudiowpatch numpy`。**不需要装虚拟声卡**，也不需要开"立体声混音"。
   装到哪个解释器都行，插件会自己找；找不到就把它写进 `~/.dsh/see-window.json`：
   ```json
