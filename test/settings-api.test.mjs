@@ -134,6 +134,8 @@ test('GET status：规范化值、默认值、警告、档位快照', async () =
     assert.equal(body.version, pkg.version);
     assert.match(body.path, /see-now\.json$/);
     assert.equal(body.exists, true);
+    // 没有 connection 时走复刻栅栏；页面把 legacy 显示成「兜底栅栏」
+    assert.equal(body.trust.path, 'legacy');
     assert.equal(body.values.maxAutonomousWakes, 24);
     assert.equal(body.values.idleStopMs, body.values.idleStopMin * 60_000);
     assert.equal(body.defaults.maxAutonomousWakes, 8);
@@ -202,10 +204,14 @@ test('信任栅栏：桌面转发不被 Referer 误杀（内核放行即放行�
     const desktop = fakeRequest({ referer: 'dsh-app://app/', site: 'same-origin' });
 
     // 没有 connection（老宿主）：结构栅栏不看 Referer，桌面转发放行
-    assert.equal((await call(handle, desktop)).status, 200);
+    const legacy = await call(handle, desktop);
+    assert.equal(legacy.status, 200);
+    assert.equal(JSON.parse(legacy.body).trust.path, 'legacy');
 
     // 内核放行（{peer}）：直接放行，不再叠加结构栅栏
-    assert.equal((await call(handle, desktop, { admit: () => ({ peer: { id: 'p1' } }) })).status, 200);
+    const peer = await call(handle, desktop, { admit: () => ({ peer: { id: 'p1' } }) });
+    assert.equal(peer.status, 200);
+    assert.equal(JSON.parse(peer.body).trust.path, 'peer');
 
     // 内核拒绝：按内核状态码
     assert.equal((await call(handle, desktop, { admit: () => ({ rejection: 403 }) })).status, 403);
@@ -216,6 +222,21 @@ test('信任栅栏：桌面转发不被 Referer 误杀（内核放行即放行�
     // 旧版 API `requestRejection`：直接返回状态码
     assert.equal((await call(handle, desktop, { requestRejection: () => undefined })).status, 200);
     assert.equal((await call(handle, desktop, { requestRejection: () => 403 })).status, 403);
+  });
+});
+
+test('信任栅栏：拒绝时日志带原因', async () => {
+  await withHome(undefined, async () => {
+    const lines = [];
+    const handle = createSettingsApi({
+      extras: EXTRAS,
+      logger: { info: (line) => lines.push(line) },
+    });
+    assert.equal((await call(handle, fakeRequest({ host: 'evil.example' }))).status, 403);
+    assert.ok(
+      lines.some((line) => line.includes('legacy / host-not-loopback')),
+      lines.join('\n'),
+    );
   });
 });
 

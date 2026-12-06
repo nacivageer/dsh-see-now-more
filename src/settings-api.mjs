@@ -28,7 +28,7 @@
 
 import { existsSync } from 'node:fs';
 
-import { rejectionFor } from './settings-trust.js';
+import { rejectionDetail } from './settings-trust.js';
 import {
   readTuning,
   writeTuning,
@@ -105,7 +105,7 @@ export function createSettingsApi({ logger, extras } = {}) {
     }
   }
 
-  async function handleStatus(res) {
+  async function handleStatus(res, trust) {
     const tuning = readTuning();
     const extra = (() => {
       try {
@@ -119,6 +119,9 @@ export function createSettingsApi({ logger, extras } = {}) {
     send(res, 200, {
       ok: true,
       version: extra.version ?? '',
+      // `peer` = 内核 connection 放行；`legacy` = 没有内核服务、走复刻栅栏。
+      // 页面把它显示成「内核 / 兜底栅栏」——验收时一眼看出走的是哪条。
+      trust,
       path: tuning.path,
       exists: existsSync(tuning.path),
       values,
@@ -179,9 +182,12 @@ export function createSettingsApi({ logger, extras } = {}) {
 
   return async function handle(req, res, connection) {
     // 第一件事永远是过信任栅栏：前缀比内核 `/api` 长，这些请求没经过内核准入。
-    const rejection = rejectionFor(req, connection);
-    if (rejection !== undefined) {
-      send(res, rejection, { ok: false, error: '请求不被信任' });
+    // 拒绝时记一行原因（固定短串，不回显请求头）—— 403 不能只回一句「不被信任」，
+    // 否则验收时看不出是内核拒的、还是复刻栅栏拒的。
+    const trust = rejectionDetail(req, connection);
+    if (trust.status !== undefined) {
+      log(`设置接口拒绝（${trust.path} / ${trust.reason ?? 'unknown'}）：${req.method} ${req.url}`);
+      send(res, trust.status, { ok: false, error: '请求不被信任' });
       return;
     }
 
@@ -200,7 +206,7 @@ export function createSettingsApi({ logger, extras } = {}) {
           send(res, 405, { ok: false, error: '只支持 GET' });
           return;
         }
-        await handleStatus(res);
+        await handleStatus(res, { path: trust.path });
         return;
       }
       if (pathname === CONFIG_PATH) {

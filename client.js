@@ -58,6 +58,10 @@ window.__ModuleLoader__.load({
         'settings.configMissing': 'not created yet',
         'settings.window': 'Window',
         'settings.deps': 'Dependencies',
+        'settings.trust': 'Trust',
+        'settings.trustPeer': 'core',
+        'settings.trustLegacy': 'fallback fence',
+        'settings.trustUnknown': 'unknown',
         'settings.windowAlive': 'running',
         'settings.windowHidden': 'running (hidden)',
         'settings.windowGone': 'process is gone',
@@ -100,6 +104,10 @@ window.__ModuleLoader__.load({
         'settings.configMissing': '还没写过',
         'settings.window': '悬浮窗',
         'settings.deps': '依赖',
+        'settings.trust': '信任',
+        'settings.trustPeer': '内核',
+        'settings.trustLegacy': '兜底栅栏',
+        'settings.trustUnknown': '未知',
         'settings.windowAlive': '运行中',
         'settings.windowHidden': '运行中（已隐藏）',
         'settings.windowGone': '进程不在了',
@@ -328,6 +336,12 @@ window.__ModuleLoader__.load({
       return w.pid ? tr('settings.windowGone') : tr('settings.windowNever');
     }
 
+    /** 信任路径 → 一句中文（`/status` 的 `trust.path`）。 */
+    function trustText(tr, t) {
+      if (!t || !t.path) return tr('settings.trustUnknown');
+      return t.path === 'legacy' ? tr('settings.trustLegacy') : tr('settings.trustPeer');
+    }
+
     function depMark(ok) {
       return h('span', { className: ok ? 'dsh-sn-set__ok' : 'dsh-sn-set__bad' }, ok ? '✓' : '✗');
     }
@@ -471,6 +485,8 @@ window.__ModuleLoader__.load({
                 'ffmpeg ', depMark(data.deps?.ffmpeg?.ok), ' · ',
                 'ASR ', depMark(data.deps?.asr?.ok), ' · ',
                 'Python ', depMark(data.deps?.python?.ok)),
+              h('span', { className: 'dsh-sn-set__k' }, tr('settings.trust')),
+              h('span', { className: 'dsh-sn-set__v' }, trustText(tr, data.trust)),
             )
             : null,
           data?.warnings?.length

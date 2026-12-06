@@ -65,37 +65,54 @@ function structuralReason(req) {
   return undefined;
 }
 
+/** 当前请求走哪条栅栏：内核 `connection` 在就是 `peer`，否则是复刻 `legacy`。 */
+export function trustPath(connection) {
+  if (typeof connection?.admit === 'function') return 'peer';
+  if (typeof connection?.requestRejection === 'function') return 'peer';
+  return 'legacy';
+}
+
 /**
- * 判定一个请求该不该放行。
+ * 判定并带上可观测信息。`rejectionFor` 只返回状态码；设置接口用它来记日志和
+ * 在 `/status` 里报 `trust.path` —— 「走的是内核还是兜底栅栏」不该靠猜。
+ *
+ * @returns `{ status, reason, path }`：`status` 为 `undefined` 表示放行；
+ * `reason` 是固定短串（`core-rejected` / `core-threw` / `host-not-loopback` /
+ * `cross-site` / `origin-invalid` / `origin-mismatch`），不回显调用方输入。
+ */
+export function rejectionDetail(req, connection) {
+  const path = trustPath(connection);
+  if (path === 'peer') {
+    const admit = connection.admit;
+    if (typeof admit === 'function') {
+      try {
+        const admission = admit.call(connection, req);
+        if (admission && typeof admission === 'object' && admission.rejection !== undefined) {
+          return { status: admission.rejection, reason: 'core-rejected', path };
+        }
+        return { status: undefined, reason: null, path };
+      } catch {
+        return { status: 503, reason: 'core-threw', path };
+      }
+    }
+    try {
+      const status = connection.requestRejection.call(connection, req);
+      return { status, reason: status === undefined ? null : 'core-rejected', path };
+    } catch {
+      return { status: 503, reason: 'core-threw', path };
+    }
+  }
+  const reason = structuralReason(req);
+  return { status: reason === undefined ? undefined : 403, reason: reason ?? null, path };
+}
+
+/**
+ * 判定一个请求该不该放行（只回状态码，保留给调用方）。
  *
  * @param req - `node:http` 的 IncomingMessage。
  * @param connection - 组合里的 `connection` 服务；没有则走复刻栅栏。
  * @returns `undefined` 表示放行，否则是要回的 HTTP 状态码。
  */
 export function rejectionFor(req, connection) {
-  // 服务存在时的两种拼法：新版是 `admit` 返回 `{rejection}` / `{peer}`，0.1.7 之前是
-  // `requestRejection` 直接返回状态码。读错一次就会把每个请求都判成 503。
-  const admit = connection?.admit;
-  if (typeof admit === 'function') {
-    try {
-      const admission = admit.call(connection, req);
-      // **内核放行就是放行**：`{peer}` 之后不再叠加复刻栅栏。复刻那份比内核严
-      // （会看 Referer），叠上去会把桌面版的合法请求再拒一次 —— 上游 0.2.5 的 403
-      // 一半出在这里。只有没有 `admit` 的老宿主才走 `structuralReason`。
-      return admission && typeof admission === 'object' ? admission.rejection : undefined;
-    } catch {
-      return 503;
-    }
-  }
-
-  const reject = connection?.requestRejection;
-  if (typeof reject === 'function') {
-    try {
-      return reject.call(connection, req);
-    } catch {
-      return 503;
-    }
-  }
-
-  return structuralReason(req) === undefined ? undefined : 403;
+  return rejectionDetail(req, connection).status;
 }
