@@ -163,7 +163,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 from glass_capture import CaptureSource, MotionTracker, paste_mic
 from glass_cpu import CpuRenderer
 from glass_geometry import (
-    BAR_FRAC, BAR_THICK, BAR_Y, DEFAULT_H, DEFAULT_W, HISTORY_ROW_H, KEY,
+    BAR_FRAC, BAR_THICK, BAR_Y, DEFAULT_H, DEFAULT_W, HISTORY_ROW_H, INPUT_EXPAND_H, KEY,
     MESSAGE_SLOTS, MIC_SIZE, MIN_H, MIN_W, SLAB_RADIUS, Geometry, collapsed_height,
     shapes_for,
 )
@@ -1062,6 +1062,10 @@ class LiveGlass:
         # 字段先留着：`Geometry` 和几处 `if self._pad` 还在读它，删它要动布局数学，
         # 不在这一刀里做（真要删，等下次动窗口几何时一起）。
         self._pad = 0
+        # 输入框聚焦时往下展开的那一截（2026-12-06，学 B 站弹幕输入框）：
+        # 0 = 收起；非 0 时窗也跟着长高这么多（见 `_set_input_expanded`）。
+        self._input_extra = 0
+        self._input_expanded = False
         self._geo = Geometry.for_size(w, h, pad=self._pad)
         # 入场：从下方 22px 滑上来（不碰 -alpha，避免和抠色冲突）
         self._intro_target_y = y
@@ -1249,6 +1253,10 @@ class LiveGlass:
         if os.environ.get("DSH_SEE_SETTINGS_OPEN") == "1":
             # 调试入口：自动弹设置卡（验收「卡会不会被主窗盖住」用，同 DSH_SEE_BIND_OPEN）
             self.root.after(1500, self._open_settings)
+        if os.environ.get("DSH_SEE_INPUT_FOCUS") == "1":
+            # 调试入口：开窗即聚焦主输入框，用来验「聚焦往下展开 + 白框线」
+            #（注入的鼠标点不进来，只能这样；2026-12-06）
+            self.root.after(1600, self._focus_input)
         if os.environ.get("DSH_SEE_DELETE_OPEN") == "1":
             # 调试入口：直接弹「删除这组会话记录」确认卡 —— 验收排版用
             # （150% 缩放下正文压住复选框那次，2026-11-27）
@@ -2797,7 +2805,11 @@ class LiveGlass:
         self._sync_pos()
         self._collapsed = not self._collapsed
         if self._collapsed:
-            self._saved_h = max(MIN_H, self._geo.height)
+            # 收起前先把输入框的展开收掉：用户态高度不该带着那一截（2026-12-06）
+            _extra = getattr(self, "_input_extra", 0)
+            self._input_extra = 0
+            self._input_expanded = False
+            self._saved_h = max(MIN_H, self._geo.height - _extra)
             # 每次重新收起都按当前展开高度重新封顶，别沿用上一轮拖出来的临时高度
             self._notif_cap_override = None
             self._notif_scroll = 0
@@ -3698,8 +3710,8 @@ class LiveGlass:
         self._entry.bind("<Delete>", self._input_delete)
         self._entry.bind("<Control-v>", self._paste_image)
         self._entry.bind("<Control-V>", self._paste_image)
-        self._entry.bind("<FocusIn>", lambda _e: self._render_input())
-        self._entry.bind("<FocusOut>", lambda _e: self._render_input())
+        self._entry.bind("<FocusIn>", lambda _e: self._on_input_focus(True))
+        self._entry.bind("<FocusOut>", lambda _e: self._on_input_focus(False))
 
     def _image_dir(self) -> str:
         folder = os.path.join(os.environ.get("DSH_VIDEO_CACHE_DIR", "."), "images")
@@ -5837,6 +5849,8 @@ class LiveGlass:
         geo = self._geo
         x0, y0, x1, y1, _r = geo.input_shape
         self._ensure_entry()
+        # 框线先画：未聚焦暗淡、聚焦变白（2026-12-06，学 B 站弹幕输入框）
+        self._draw_input_border()
         # Entry 放到 2x2 且底色是键色：真正显示的文字画在 Canvas 上，
         # 否则玻璃里会出现一个突兀的黑条（IME 候选框仍然正常）。
         self._entry_item = self.canvas.create_window(
@@ -5847,6 +5861,75 @@ class LiveGlass:
         self.text.draw((sx0 + sx1) // 2, sy0 + 27, "发送", tags=("send", "feed", "chrome"),
                        fill="#ffffff", size=12, bold=True)
         self._draw_mic_dot()
+
+    INPUT_EDGE_IDLE = "#3a4759"
+    INPUT_EDGE_FOCUS = "#ffffff"
+
+    def _input_focused(self) -> bool:
+        """输入框自己有没有焦点（点进去才算 —— 窗被聚焦不算）。"""
+        try:
+            return self._entry is not None and self.root.focus_get() is self._entry
+        except Exception:
+            return False
+
+    def _draw_input_border(self) -> None:
+        """输入框的框线：未聚焦暗淡、聚焦白色（2026-12-06，学 B 站弹幕输入框）。"""
+        c = self.canvas
+        try:
+            c.delete("inputborder")
+        except Exception:
+            pass
+        try:
+            x0, y0, x1, y1, r = self._geo.input_shape
+            if x1 <= x0 or y1 <= y0:
+                return
+            c.create_polygon(
+                self._rounded_points(x0, y0, x1, y1, r, 12),
+                fill="", width=1, smooth=True,
+                outline=(self.INPUT_EDGE_FOCUS if self._input_focused() else self.INPUT_EDGE_IDLE),
+                tags=("inputborder", "chrome"))
+        except Exception:
+            pass
+
+    def _on_input_focus(self, on: bool) -> None:
+        """输入框聚焦 / 失焦：框往下展开、框线变白、光标（2026-12-06）。"""
+        try:
+            self._set_input_expanded(on)
+        except Exception as exc:
+            print("input expand failed:", repr(exc), flush=True)
+        try:
+            self._draw_input_border()
+        except Exception:
+            pass
+        self._render_input()
+
+    def _set_input_expanded(self, on: bool) -> None:
+        """聚焦时把窗往下长 `INPUT_EXPAND_H`，输入框顶边不动、底边跟着长。
+
+        为什么不改布局常量、只改高度：`chat_layout` / `slabs_for` 都按
+        `h - input_extra` 算上面那些内容（见 `glass_geometry`），所以消息区不会重排；
+        用户态高度记在 `_saved_h` 里，不读当前窗高（`_save_geometry` 的规矩）。
+        """
+        want = INPUT_EXPAND_H if on else 0
+        if getattr(self, "_input_extra", 0) == want:
+            return
+        if getattr(self, "_collapsed", False) or getattr(self, "_hidden", False):
+            return
+        self._sync_pos()
+        w = self._geo.width
+        h = self._geo.height + (want - self._input_extra)
+        self._input_extra = want
+        self._input_expanded = bool(want)
+        try:
+            self._defer_canvas_size = True
+            self._rebuild(w, h)
+            self._defer_canvas_size = False
+            self._place_now(w, h)
+            self.canvas.config(width=w, height=h)
+            self.root.update_idletasks()
+        except Exception:
+            self._defer_canvas_size = False
+            raise
 
     MIC_DOT_ON = "#e05a5a"
     MIC_DOT_OFF = "#6b7686"
@@ -8834,7 +8917,8 @@ class LiveGlass:
         t0 = time.perf_counter()
         self._pause.set()
         with self._geo_lock:
-            self._set_geometry(Geometry.for_size(w, h, pad=getattr(self, '_pad', 0)))
+            self._set_geometry(Geometry.for_size(w, h, pad=getattr(self, '_pad', 0),
+                                                 input_extra=getattr(self, '_input_extra', 0)))
         t1 = time.perf_counter()
         while True:
             try:
@@ -12755,7 +12839,9 @@ class LiveGlass:
                 # 展开态拖边改的就是用户态高度：先更新 `_saved_h` 再记账（收起态
                 # 拖边只是这次气泡的封顶高度 `_notif_cap_override`，不动用户态高度）
                 pad = getattr(self, "_pad", 0)
-                self._saved_h = max(MIN_H, self.root.winfo_height() - pad)
+                # 输入框展开的那一截不是用户态高度（2026-12-06）：拖边时窗高里含着它
+                extra = getattr(self, "_input_extra", 0)
+                self._saved_h = max(MIN_H, self.root.winfo_height() - pad - extra)
                 if pad:
                     # 输入行开着时拖边：关输入行要回到同一个用户态高度
                     self._base_h = self._saved_h

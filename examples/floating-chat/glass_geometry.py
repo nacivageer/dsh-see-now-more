@@ -38,6 +38,12 @@ HISTORY_ROW_H = 48
 SLAB_GAP = 10
 SLAB_RADIUS = 22
 
+# 输入框（和发送按钮）的高度，以及**聚焦时向下多长出来的那一截**（2026-12-06 用户要求：
+# 学 B 站弹幕输入框 —— 未聚焦只有暗框线，聚焦时光标闪、框往下展开）。
+# 展开不挤消息区：窗往下长，几何里所有"上面的内容"都按 h - input_extra 算（见 chat_layout）。
+INPUT_H = 54
+INPUT_EXPAND_H = 46
+
 # 气泡底板：文字底下是实时视频，对比度每秒都在变；给每块气泡铺一层深色，
 # 文字的对比度就只由这层决定，不再跟着画面走。alpha 0.50（128/255）——
 # 白字压在纯白画面上也能到 4.2:1，达到正文可读的下限；再低（0.40）只有 2.9:1。
@@ -60,28 +66,29 @@ MIC_MARGIN = (53, 67)   # 距左下角
 Box = tuple[int, int, int, int, int]   # x0, y0, x1, y1, radius
 
 
-def slabs_for(w: int, h: int, pad: int = 0) -> tuple[Box, ...]:
+def slabs_for(w: int, h: int, pad: int = 0, input_extra: int = 0) -> tuple[Box, ...]:
     """三块独立的玻璃：标题栏 / 主体 / 输入栏，中间留透明缝透出桌面。
 
     折叠态（高度只有标题栏）只返回那一块 —— 否则主体/输入栏会算出 y1 < y0
     的负高度矩形，PIL 直接抛 `y1 must be greater than or equal to y0`。
 
-    `pad`：顶上多留一条（「关联变更」输入行）。窗口向上长高 `pad`、底边不动，
-    所以**所有内容的 y 都要 +pad**，只有这样屏幕上的位置才不变。
+    `pad`：顶上多留一条（旧的「关联变更」输入行，现在恒为 0，留着兼容）。
+    `input_extra`：输入框聚焦展开的那一截 —— 底块跟着长高，顶边不动。
     """
     o = SLAB_OUT
     top = (o, o + pad, w - o, o + pad + SLAB_TOP_H)
     # 主体块要求 bot[1] - GAP >= top[3] + GAP：窗口比这更矮时只画标题栏。
     # 收起态 78 走这条；【新消息】气泡出现时窗高约 200~500，矮气泡（~200）也会落到这里，
     # 不这样判就会算出负高度的 body，PIL 抛 `y1 must be greater than or equal to y0`（2026-11-06 实报）。
-    if h < 2 * o + pad + SLAB_TOP_H + SLAB_BOT_H + 2 * SLAB_GAP:
+    bot_h = SLAB_BOT_H + max(0, int(input_extra or 0))
+    if h < 2 * o + pad + SLAB_TOP_H + bot_h + 2 * SLAB_GAP:
         return (top,)
-    bot = (o, h - o - SLAB_BOT_H, w - o, h - o)
+    bot = (o, h - o - bot_h, w - o, h - o)
     body = (o, top[3] + SLAB_GAP, w - o, bot[1] - SLAB_GAP)
     return (top, body, bot)
 
 
-def chat_layout(h: int, pad: int = 0) -> tuple[list[int], int]:
+def chat_layout(h: int, pad: int = 0, input_extra: int = 0) -> tuple[list[int], int]:
     """四条消息槽位的 y 起点与高度；输入框始终贴底。
 
     2026-11-05 改：以前 h≥560 时写死 `[104,198,292,386]` + 每格 88px，窗口拖高槽位也不变，
@@ -90,7 +97,11 @@ def chat_layout(h: int, pad: int = 0) -> tuple[list[int], int]:
 
     2026-11-06 改：底部多了一行「历史记录」，消息区的下边界从「输入栏顶」抬到
     「输入栏顶 - HISTORY_ROW_H」——否则气泡会画到那一栏上。输入框本身不动。
+
+    2026-12-06：`input_extra`（输入框聚焦展开的那一截）要**先从高度里扣掉**再算槽位 ——
+    展开是"窗往下长"，不该让上面的气泡重排。
     """
+    h = h - max(0, int(input_extra or 0))
     feed_bottom = h - 80 - HISTORY_ROW_H
     top0 = 104 + pad
     if h >= 560 + pad:
@@ -104,19 +115,25 @@ def chat_layout(h: int, pad: int = 0) -> tuple[list[int], int]:
     return [top0 + i * (bh + gap) for i in range(4)], bh
 
 
-def shapes_for(w: int, h: int, pad: int = 0) -> tuple[Box, ...]:
+def shapes_for(w: int, h: int, pad: int = 0, input_extra: int = 0) -> tuple[Box, ...]:
     """内部框的纵向槽位；气泡的最终宽高由文字测量决定（见 window._message_shapes）。
 
     折叠态（h=78）没有消息区和输入区，返回全零占位：`_box_maps`/`_overlay` 会跳过
     空框，不会在负坐标上算出畸形折射图。
+
+    2026-12-06：`input_extra` = 输入框聚焦时向下展开的那一截。输入框**顶边不动**、
+    底边往下长；发送按钮贴底（保持 54 高），所以展开后它在框的右下角。
     """
-    input_top = h - 80
+    extra = max(0, int(input_extra or 0))
+    h0 = h - extra                    # 上面所有内容按"没展开"的高度算
+    input_top = h0 - 80
     if input_top - 40 < SLAB_OUT + SLAB_TOP_H + pad:
         return tuple((0, 0, 0, 0, 0) for _ in range(MESSAGE_SLOTS + 2))
-    ys, bh = chat_layout(h, pad)
+    ys, bh = chat_layout(h, pad, extra)
     boxes = [(38, y, w - 38, y + bh, 30) for y in ys]
-    boxes.append((36, input_top, w - 146, input_top + 54, 27))
-    boxes.append((w - 134, input_top, w - 36, input_top + 54, 27))
+    field_bottom = input_top + INPUT_H + extra
+    boxes.append((36, input_top, w - 146, field_bottom, 27))
+    boxes.append((w - 134, field_bottom - INPUT_H, w - 36, field_bottom, 27))
     return tuple(boxes)
 
 
@@ -240,21 +257,26 @@ class Geometry:
     plate: bool = False          # 当前 overlay 有没有气泡底板（空态为 False）
     box_maps: tuple[tuple, ...] = ()
     box_union_half: Image.Image | None = None
+    # 输入框聚焦展开的那一截（2026-12-06）：0 = 没展开
+    input_extra: int = 0
     _mic_pos: tuple[int, int] = field(default=(0, 0), repr=False)
 
     # ---- 构造 ----
 
     @classmethod
-    def for_size(cls, w: int, h: int, version: int = 0, pad: int = 0) -> "Geometry":
-        shapes = shapes_for(w, h, pad)
-        mask = _rounded_mask(w, h, slabs_for(w, h, pad))
+    def for_size(cls, w: int, h: int, version: int = 0, pad: int = 0,
+                 input_extra: int = 0) -> "Geometry":
+        extra = max(0, int(input_extra or 0))
+        shapes = shapes_for(w, h, pad, extra)
+        mask = _rounded_mask(w, h, slabs_for(w, h, pad, extra))
         # color-key 透明不能用半透明边缘：半透明像素会和 KEY 混合成黑边，
         # 所以遮罩二值硬切。
         mask_hard = mask.point(lambda v: 255 if v >= 128 else 0)
         warp_x, warp_y = _warp_maps(w, h)
         base = cls(width=w, height=h, version=version,
-                   slabs=slabs_for(w, h, pad), mask_hard=mask_hard,
+                   slabs=slabs_for(w, h, pad, extra), mask_hard=mask_hard,
                    warp_x=warp_x, warp_y=warp_y,
+                   input_extra=extra,
                    _mic_pos=(MIC_MARGIN[0], h - MIC_MARGIN[1]))
         return base.with_shapes(shapes, version=version, plate=False)
 
@@ -297,7 +319,7 @@ class Geometry:
 
     @property
     def input_top(self) -> int:
-        return self.height - 80
+        return self.height - self.input_extra - 80
 
     def collapsed_frame(self, frame: Image.Image | None) -> Image.Image | None:
         """折叠态：只保留标题栏那一块玻璃，按 78px 重新贴圆角。
