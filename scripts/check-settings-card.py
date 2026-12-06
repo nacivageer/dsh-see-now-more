@@ -744,6 +744,22 @@ def test_restart_cue_scope():
     assert '_restart_cue_scope_ok(cfg)' in src[i:j], '播报前没判朗读范围'
 
 
+def test_scope_notice_source():
+    """切朗读范围要弹一条系统提示说明这一档怎么念（2026-12-06 用户要）。
+
+    名字（「简短正文」）说不清 200 字边界；README 太长没人通读，所以说明必须在切换
+    那一刻出现。这里只守接线：切换方法要调 `append_notice`，且四档都有文案。
+    """
+    src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+    body = src[src.index('def _settings_pick_scope'):src.index('def _settings_pick_voice')]
+    assert 'append_notice' in body, '切朗读范围没弹系统提示'
+    assert 'SPEAK_HINTS' in body, '提示文案没查表'
+    start = src.index('SPEAK_HINTS = {')
+    hints = src[start:src.index('}', start)]
+    for value in ('off', 'notify', 'reaction', 'full'):
+        assert '"%s"' % value in hints, '档位 %s 没有说明文案' % value
+
+
 def main():
     if tk is None:
         print('SKIP no tkinter')
@@ -761,6 +777,7 @@ def main():
             test_pointer_row(tmp)
             test_speak_scope_row(tmp)
             test_speak_scope_paid_voice(tmp)
+            test_scope_notice_source()
             test_voice_custom_option(tmp)
             test_restart_cue_scope()
             test_volume_row(tmp)

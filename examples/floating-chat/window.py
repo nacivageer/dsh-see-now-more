@@ -9542,6 +9542,14 @@ class LiveGlass:
     SPEAK_LABELS = {"off": "关", "notify": "固定句提示",
                     "reaction": "简短正文",
                     "full": "长文精炼"}
+    # 切换朗读范围时弹一条居中系统提示（2026-12-06 用户要）：README 太长，用户不会翻，
+    # 「200 字边界」「能不能点播全文」这类信息必须在切的那一刻看得见。
+    SPEAK_HINTS = {
+        "off": "回复和 say 都不出声，只写进窗里",
+        "notify": "只念「我发了新消息」这类固定句，不念正文",
+        "reaction": "念回复正文；超过 200 字换成一句长文提醒",
+        "full": "只念开头、判断和提问；想听全文说一句「把前面的话全部读出来」",
+    }
 
     def _speak_short_label(self, val: str) -> str:
         """收起那一行的显示名：只留括号前那半截（2026-12-04）。
@@ -10326,10 +10334,17 @@ class LiveGlass:
         self._settings_paint()
 
     def _settings_pick_scope(self, value: str) -> None:
-        """朗读范围写进 see-now.json（重启生效），收起展开项并重画。"""
+        """朗读范围写进 see-now.json（重启生效），收起展开项并重画。
+
+        切完弹一条系统提示说明这一档到底怎么念 —— 名字（「简短正文」）说不清 200 字边界，
+        而 README 没人会通读（2026-12-06 用户要）。
+        """
         self._settings_write("speakScope", value)
         self._scope_menu = False
         self._settings_rebuild()
+        hint = self.SPEAK_HINTS.get(value)
+        if hint:
+            append_notice(f"朗读范围：{self.SPEAK_LABELS.get(value, value)}。{hint}。")
 
     def _settings_pick_voice(self, value: str) -> None:
         """声音单选：写 ~/.dsh/voice.json（热读，下一句就换），收起展开项并重建卡片。"""
