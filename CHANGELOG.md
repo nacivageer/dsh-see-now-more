@@ -2,6 +2,37 @@
 
 本文件从 `0.0.4` 起记录；更早的版本见 GitHub Releases。
 
+## [0.1.1-more.62] - 2026-12-06
+
+### Added — `/seenowmore` 斜杠命令
+
+- 主窗输入框直接开窗：`/seenowmore [on|off|status|show|hide]`。宿主侧执行，不提交用户消息、
+  不消耗模型一轮；开窗后起采集并把常驻循环绑到当前会话，再投一句话告诉模型「眼睛开了」。
+- 命令名带 `more`，避免和上游 `dsh-see-now` 的 `/seenow` 撞车；拿不到 `commands` 服务时静默跳过。
+- `off` 关屏幕读取总开关 + 停循环 + 停采集，不关窗（窗仍是聊天窗，`relayTick` 继续收话）；
+  写 `enabled` 时通过 `writeTuning` 的 `allowed` 临时放开这一个键，不扩设置页白名单。
+
+### Added — 重启排队可取消，关窗先确认
+
+- 设置卡：排队中（`queued` / `waiting-idle`）的「重启 DSH」变成灰色文字的「取消重启排队」，
+  点下去写 `cancelled` 并让等待线程退出；执行中（`requested` / `killing` / `launched`）显示
+  「重启进行中」不可点。点重启后卡片不再关闭，按钮就地变成取消入口。
+- 排队中点主窗 ✕ 先确认：「已经通过悬浮窗排队重启dsh，关窗后需要重新开窗才能继续自动重启dsh，
+  是否确认关闭？」。确认后关窗不取消排队；重新开窗时新窗接管 `waiting-idle` 继续。
+- `restart.json` 新增 `cancelled` 相位；`status` 的「重启」行显示「上次：已取消」。
+- 等待线程在等空闲的每一拍、以及进入 `killing` 之前各查一次取消；同一次取消只留一条窗内提示。
+
+### Fixed — 设置页的信任栅栏
+
+- 桌面版窗口打开设置页不再 403：`connection.admit` 放行后直接放行，不再叠加复刻栅栏；
+  复刻栅栏（旧宿主兜底）不看 Referer，对齐内核 `isTrustedApiRequest`。
+- `GET /status` 多一个 `trust.path`（`peer` / `legacy`），设置页显示「信任：内核 / 兜底栅栏」；
+  403 时日志记 path + 固定短原因，不回显请求头。
+
+### Docs
+
+- README 补 `/seenowmore` 入口、重启排队取消 / 关窗确认、设置页「信任」行。
+
 ## [0.1.1-more.61] - 2026-12-06
 
 ### Added — DSH 设置页
