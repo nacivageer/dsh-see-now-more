@@ -1122,6 +1122,9 @@ class LiveGlass:
         self._bg = None
         self._entry = None
         self._entry_item = None
+        # 输入框是「鼠标点进来的」还是「窗被激活时 Tk 还回来的」（2026-12-07）：
+        # 只有前者能展开 / 显示光标；拖动窗、从别的应用切回来都不算点中它。
+        self._input_active = False
         # 关联变更（2026-12-06 搬进设置卡）：卡片里的 Entry + 那一行的命中矩形
         self._settings_bind_entry = None
         # 输入框"被点中"了没有：只有它能让边框变白 / 光标闪（2026-12-06 口径）
@@ -2804,6 +2807,14 @@ class LiveGlass:
             acc += w
         return len(text)
 
+    def _point_in_input(self, x, y) -> bool:
+        """(x, y) 在不在输入框那一条里（点它才算「点中输入框」）。"""
+        try:
+            x0, y0, x1, y1, _r = self._geo.input_shape
+        except Exception:
+            return False
+        return x0 <= x <= x1 and y0 <= y <= y1
+
     def _input_press(self, e=None):
         """点输入栏：先判引用 chip（× 删引用、其余部分把光标放到开头），再放到点的位置。"""
         hit = getattr(self, "_quote_hit", None)
@@ -2903,6 +2914,8 @@ class LiveGlass:
         self._render_input()
 
     def _focus_input(self, _e=None):
+        # 标记必须先于 focus_force：FocusIn 在 `_on_input_focus` 里要读它（2026-12-07）
+        self._input_active = True
         try:
             self._entry.focus_force()
         except Exception:
@@ -3974,6 +3987,8 @@ class LiveGlass:
 
     def _insert_draft(self, text: str) -> None:
         try:
+            # 程序里插字（引用 / 贴图）也是用户主动要输入，等同于点中输入框（2026-12-07）
+            self._input_active = True
             self._entry.insert("insert", text)
             self._entry.focus_force()
             self._entry.icursor("end")
@@ -6070,7 +6085,9 @@ class LiveGlass:
     def _input_focused(self) -> bool:
         """输入框自己有没有焦点（点进去才算 —— 窗被聚焦不算）。"""
         try:
-            return self._entry is not None and self.root.focus_get() is self._entry
+            return (bool(getattr(self, "_input_active", False))
+                    and self._entry is not None
+                    and self.root.focus_get() is self._entry)
         except Exception:
             return False
 
@@ -6094,7 +6111,21 @@ class LiveGlass:
             pass
 
     def _on_input_focus(self, on: bool) -> None:
-        """输入框聚焦 / 失焦：框往下展开、框线变白、光标（2026-12-06）。"""
+        """输入框聚焦 / 失焦：框往下展开、框线变白、光标（2026-12-06）。
+
+        2026-12-07 补：**只有鼠标点进输入框**才允许聚焦并展开。窗被拖动 / 从别的应用
+        切回来时，Tk 会把焦点还给窗口里上一次的控件；隐藏 Entry 就在那里，于是拖一下窗
+        它自己展开（用户实报）。`_input_active` 由 `_focus_input` / `_insert_draft`
+        显式置位；没有这个标记的 FocusIn 一律把焦点交回 root，不展开。
+        """
+        if on and not getattr(self, "_input_active", False):
+            try:
+                self.root.after_idle(self._blur_input_unless_clicked)
+            except Exception:
+                self._blur_input()
+            return
+        if not on:
+            self._input_active = False
         try:
             self._set_input_expanded(on)
         except Exception as exc:
@@ -6104,6 +6135,31 @@ class LiveGlass:
         except Exception:
             pass
         self._render_input()
+
+    def _blur_input_unless_clicked(self) -> None:
+        """rejected FocusIn 排到 idle 的收尾：这期间如果用户真点进了输入框，就别收。
+
+        场景是「窗不活跃 → 点输入框」：系统先把焦点还给隐藏 Entry（触发 FocusIn），
+        紧接着才是 ButtonPress。如果无条件 `_blur_input`，会把刚点进来的这一次收掉，
+        用户得点第二次才进得去。`_focus_input` 已把标记置 True，这里看到它就不动手。
+        """
+        if not getattr(self, "_input_active", False):
+            self._blur_input()
+
+    def _blur_input(self) -> None:
+        """把键盘焦点从隐藏 Entry 收回 root，并清掉「点进来的」标记（2026-12-07）。
+
+        拖动 / 缩放窗之前调用：那两下都不是点输入框，不该让它保持聚焦或展开。
+        Entry 本来就没焦点、却还留着展开那一截时（状态不一致），也顺手收掉。
+        """
+        self._input_active = False
+        try:
+            if self._entry is not None and self.root.focus_get() is self._entry:
+                self.root.focus_set()
+            elif getattr(self, "_input_extra", 0):
+                self._set_input_expanded(False)
+        except Exception:
+            pass
 
     def _set_input_expanded(self, on: bool) -> None:
         """聚焦时把窗往下长 `INPUT_EXPAND_H`，输入框顶边不动、底边跟着长。
@@ -8920,8 +8976,20 @@ class LiveGlass:
 
     def _adapt_now(self, frame) -> None:
         self._aux_at = 0.0
-        self.text.adapt(frame)
+        self._adapt_text(frame)
         self._adapt_bar(frame)
+
+    def _adapt_text(self, frame) -> None:
+        """按文字背后的明暗翻色 —— **plain 模式不翻**（2026-12-07）。
+
+        plain 模式下整窗是一块固定深色面板，没有「背后明暗」要适配；继续翻色只会把
+        语义色（灰提示 / 绿价格 / 黄标签）统一刷成 `TextLayer.COLOR_LIGHT`。而且
+        plain 面板只在几何变化时生成，翻色滞回要两帧才生效 —— 拖两次窗 = 两帧 =
+        颜色正好在那时变白（用户实报）。透明玻璃那条路保留原行为。
+        """
+        if getattr(self, "_plain", True):
+            return
+        self.text.adapt(frame)
 
     def _adapt_bar(self, frame) -> None:
         """最上面细条随背景切换深浅（同样要滞回，理由见 TextLayer.adapt）。"""
@@ -9261,7 +9329,7 @@ class LiveGlass:
                 self._img = ImageTk.PhotoImage(out, master=self.canvas)
                 self.canvas.itemconfigure(self._bg, image=self._img)
                 self.canvas.tag_lower(self._bg)
-                self.text.adapt(out)
+                self._adapt_text(out)
                 self._adapt_bar(out)
                 if TRACE and getattr(self, "_rebuild_at", 0):
                     ra = self._rebuild_at
@@ -12911,8 +12979,7 @@ class LiveGlass:
         if abs(e.x - (mx + MIC_SIZE // 2)) <= 22 and abs(e.y - (my + MIC_SIZE // 2)) <= 22:
             self._toggle_mic()
             return
-        x0, y0, x1, y1, _r = self._geo.input_shape
-        if x0 <= e.x <= x1 and y0 <= e.y <= y1:
+        if self._point_in_input(e.x, e.y):
             self._input_press(e)
             return
         # 气泡文字：按在字上 = 拖选（Shift+点扩选）；按在别处 = 照旧拖窗。
@@ -12929,6 +12996,10 @@ class LiveGlass:
             self._preview_size = (0, 0)
             self._pause.set()
             return
+        # 2026-12-07：拖动不是「点中输入框」，先把隐藏 Entry 的焦点交回 root。
+        # 否则窗一被激活，Tk 把焦点还给它，输入框就自己展开（用户实报）。
+        # 只在这一支里收：拖边缩放要按当前窗口高度算起点，半路塌掉 46px 会把拖拽算歪。
+        self._blur_input()
         self._drag = (e.x_root - self.root.winfo_x(),
                       e.y_root - self.root.winfo_y())
         self._press_root = (e.x_root, e.y_root)
