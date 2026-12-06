@@ -3112,7 +3112,7 @@ class LiveGlass:
         开关在 `see-now.json` 的 `windowRender`（DSH 设置页的「窗口呈现方式」）：
         选 `parity` 才走两窗，默认 `tk` = 抓屏玻璃条。窗在**每次折叠时现读**，
         改完下一次折叠生效，不用重启 DSH。`DSH_SEE_TWO_WINDOW=1/0` 是调试用的硬覆盖
-        （隔离实例验 parity 时用，见 `docs/tasks/collapsed-strip-parity.md`）。
+        （隔离实例验 parity 时用）。
         """
         env = os.environ.get("DSH_SEE_TWO_WINDOW")
         if env is not None:

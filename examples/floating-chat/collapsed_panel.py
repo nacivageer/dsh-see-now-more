@@ -6,7 +6,7 @@
 `WS_EX_LAYERED` 窗，画固定磨砂材料，垫在 Tk 折叠条**下面**；Tk 画布底色本来就是
 KEY（`-transparentcolor`），抠掉的地方正好露出垫板。
 
-职责边界（任务书 `docs/tasks/collapsed-strip-parity.md`）：
+职责边界：
 
 - 垫板不画任何字、按钮、图标。名字 / 条数 / 会话 ID / 设置入口 / ▾ / ✕ / 气泡内容
   全部仍归 Tk 折叠条 —— 这里只补背景，做不到「重画条内容」。
