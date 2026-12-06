@@ -1269,11 +1269,28 @@ class LiveGlass:
                     except Exception:
                         pass
                     self._render_input()
-                # 再按几下 ↑/↓（"up,down" 这种），验折行后的上下移动
+                # 再按几下 ↑/↓（"up,down" 这种），验折行后的上下移动；
+                # "shift+up" / "shift+down" 直接调函数；"press:…" 走真正的 Tk 事件链
+                # （绑定 + KeyRelease 同步，验证 Shift 拉选区用这个，2026-12-07）
                 keys = os.environ.get("DSH_SEE_INPUT_KEY")
                 if keys:
                     for k in str(keys).split(","):
-                        self._input_updown(-1 if k.strip().lower() == "up" else 1)
+                        kk = k.strip().lower()
+                        if kk.startswith("press:"):
+                            seq = kk.split(":", 1)[1]
+                            mod = "Shift-" if seq.startswith("shift+") else ""
+                            # keysym 名区分大小写：`Up` / `Down`（小写会让 Tk 抛错被吞掉）
+                            name = "Up" if seq.split("+")[-1] == "up" else "Down"
+                            try:
+                                self._entry.focus_force()
+                                self._entry.event_generate(f"<{mod}KeyPress-{name}>")
+                                self._entry.event_generate(f"<{mod}KeyRelease-{name}>")
+                            except Exception:
+                                pass
+                        elif kk.startswith("shift+"):
+                            self._input_updown(-1 if kk.endswith("up") else 1, extend=True)
+                        else:
+                            self._input_updown(-1 if kk == "up" else 1)
             self.root.after(1600, _dbg_focus_input)
         if os.environ.get("DSH_SEE_DELETE_OPEN") == "1":
             # 调试入口：直接弹「删除这组会话记录」确认卡 —— 验收排版用
@@ -2810,11 +2827,16 @@ class LiveGlass:
                 return "break"
         self._focus_input(e)
 
-    def _input_updown(self, delta):
-        """↑/↓ 在**折行后的可见行**之间走（展开态）。
+    def _input_updown(self, delta, extend=False):
+        """↑/↓ 在**折行后的可见行**之间走（展开态）；`extend=True`（Shift+↑/↓）拉选区。
 
         单行 Entry 的默认 ↑/↓ 是"跳到开头/结尾"，可展开以后用户看到的是多行 ——
         按一下就该上下走一行、列尽量不动（和原生多行输入框一致）。
+        Shift+↑/↓ 要像原生多行输入框那样「从原来那一点开始拉选」（2026-12-07）。
+
+        选区**写进隐藏 Entry**（`selection_from` + `selection_to`），不是只改自己画的
+        `_sel`：① KeyRelease 会把 `_sel` 从 Entry 同步回来，只改自己的会被冲掉；
+        ② 带选区时打字 / 退格要由 Entry 原生替换，自己画的选区不会替换文字。
 
         返回 "break" 吃掉默认绑定；不在展开态就返回 None，走原来的行为。
         """
@@ -2837,15 +2859,33 @@ class LiveGlass:
             return "break"
         before = sum(len(l2) for l2 in lines[:target])
         idx = before + min(col, len(lines[target]))
-        if TRACE:
-            print(f"[trace] input updown d={delta} ins={ins} line={line_i} col={col} "
-                  f"-> ins={idx} line={target}", flush=True)
         try:
             self._entry.icursor(idx)
+            if extend:
+                anchor = getattr(self, "_sel_anchor", None)
+                # `_sel_anchor` 也被气泡/回顾页的拖选借用（那边存 tuple，这里只认 int）
+                if not isinstance(anchor, int):
+                    sel = getattr(self, "_sel", None)
+                    if sel:
+                        # 已有选区（比如此前用 Shift+← 拉的）：从不是光标那一端接着拉
+                        anchor = sel[0] if ins >= sel[1] else sel[1] if ins <= sel[0] else ins
+                    else:
+                        anchor = ins
+                self._sel_anchor = anchor
+                self._entry.selection_from(anchor)
+                self._entry.selection_to(idx)
+                self._sel = self._entry_selection()
+            else:
+                self._sel_anchor = None
+                self._sel = None
+                if self._entry.selection_present():
+                    self._entry.selection_clear()
         except Exception:
             return "break"
-        self._sel_anchor = None
-        self._sel = None
+        if TRACE:
+            print(f"[trace] input updown d={delta} extend={int(extend)} ins={ins} "
+                  f"line={line_i} col={col} -> ins={idx} line={target} sel={self._sel}",
+                  flush=True)
         self._render_input()
         return "break"
 
@@ -3864,6 +3904,9 @@ class LiveGlass:
         # ↑/↓：展开态在折行的可见行之间走（单行时返回 None，走默认）
         self._entry.bind("<Up>", lambda _e: self._input_updown(-1))
         self._entry.bind("<Down>", lambda _e: self._input_updown(1))
+        # Shift+↑/↓：按住 Shift 上下拉选区（2026-12-07；和原生多行输入框一致）
+        self._entry.bind("<Shift-Up>", lambda _e: self._input_updown(-1, extend=True))
+        self._entry.bind("<Shift-Down>", lambda _e: self._input_updown(1, extend=True))
         # 光标在正文开头时，退格 / Delete 先删引用（不让它删掉正文第一个字）
         self._entry.bind("<BackSpace>", self._input_backspace)
         self._entry.bind("<Delete>", self._input_delete)
