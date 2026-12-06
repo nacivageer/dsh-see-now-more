@@ -25,8 +25,10 @@ import { ANNOUNCE_REGISTER, LONG_HINT_LINE, PRESET_ANNOUNCE, PRESET_REMINDER, PR
 import { isRestartReceiptEvent, pickRestartBack, pickRestartNotice } from './restart-lines.js';
 import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText, findListenPython } from './listen.js';
 import { startLoop, HANGUP_NOTE, turnIsRunning } from './loop.js';
+import { shouldAdoptBinding } from './binding.js';
+import { sessionExists } from './focused-session.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
-import { readTuning, tuningPath, writeTuning, WRITABLE_KEYS } from './tuning.js';
+import { readTuning, tuningPath, writeTuning, writeBoundSession, WRITABLE_KEYS } from './tuning.js';
 import { capabilityLine } from './capability.js';
 import { shouldIdleStop } from './idle.js';
 import { isHumanMessage } from './human.js';
@@ -2126,6 +2128,38 @@ async function registerAll(ctx) {
       } else if (modeArg) {
         runner.setMode(modeArg);
         saveModePref(modeArg);
+      }
+
+      /**
+       * **哪个会话驱动这扇窗，绑定就归谁**（2026-12-06 格定）。
+       *
+       * 入口按钮（`src/open-window.js:96-103`）早就是这个逻辑：从哪个会话点开窗，就把
+       * `see-now.json` 的 `session` 写成它。工具这边漏了同一个动作 —— 于是 DSH 重启之后
+       * 会话 id 变了、绑定还指着重启前那个，新会话的 `say` 被「别的会话」的闸静默丢掉
+       * （2026-12-06 实测：`chat.jsonl` 里查不到那句，`quiet-until.json` 也没写）。
+       *
+       * 判据在 `src/binding.js`（纯函数）：只有 `watch` / `start` / `listen` /
+       * `window show:true` 这几种"由它驱动窗"的动作才抢，且窗没被别的会话用着。
+       */
+      const callerSid = String(run?.agent?.id ?? '').trim();
+      if (callerSid) {
+        const lpNow = loop?.state?.() ?? null;
+        const boundNow = boundSessionNow();
+        if (shouldAdoptBinding({
+          action,
+          show: args.show,
+          caller: callerSid,
+          bound: boundNow,
+          loopRunning: Boolean(lpNow?.running),
+        }) && sessionExists(callerSid)) {
+          const wrote = writeBoundSession(callerSid, { log });
+          if (wrote.changed) {
+            // 2 秒缓存就地更新：否则同一轮里紧接着的 `say` 还按旧绑定判，会继续被丢
+            boundAt.sid = callerSid;
+            boundAt.at = Date.now();
+            log(`绑定会话改成调用方：${callerSid}`);
+          }
+        }
       }
 
       // **每次调用都检查一遍声音**：改了 voice.json / tts.json，下一句就生效，不用重启宿主。
