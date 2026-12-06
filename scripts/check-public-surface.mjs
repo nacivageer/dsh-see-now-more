@@ -4,7 +4,6 @@
  *
  * 查三样：这次要推的提交信息、被推 ref 的树（文本文件）、树里的 docs/tasks 路径。
  * 只读本地 git，不碰网络。命中就 exit 1，push 被 git 拦下。
- * 行内写 `public-surface: allow` 可跳过该行（只用于字表这类误报，别拿它藏东西）。
  */
 import { execFileSync } from 'node:child_process'
 import { PATTERNS, EXEMPT } from './public-surface-patterns.mjs'
@@ -67,7 +66,6 @@ function treeHits(localSha) {
       const match = line.match(/^[0-9a-f]{7,40}:(.*):(\d+):(.*)$/)
       if (!match) continue
       const [, path, lineNo, text] = match
-      if (text.includes('public-surface: allow')) continue
       const why = reason(text)
       if (why) hits.push(`${path}:${lineNo}: ${why} — ${text.trim().slice(0, 120)}`)
     }
