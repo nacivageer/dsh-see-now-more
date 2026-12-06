@@ -381,14 +381,14 @@ def test_speak_scope_row(tmp):
                     if c.type(i) == 'text' and tag in c.gettags(i)]
 
         row = texts('scoperow')
-        assert '精炼' in row, '收起行没显示短名「精炼」：%r' % (row,)
+        assert '长文精炼' in row, '收起行没显示「长文精炼」：%r' % (row,)
         assert not [t for t in row if '（' in t], '收起行还带着括号说明：%r' % (row,)
 
         # 展开：实例里那一档仍然带说明（短名只属于收起行）
         w._scope_menu = True
         w.__class__._settings_paint(w)
         opt = texts('scopelabel_full')
-        assert opt == ['精炼（可指定朗读某轮发言全文）'], (
+        assert opt == ['长文精炼'], (
             '展开列表里的 full 档改短了：%r' % (opt,))
     finally:
         root.destroy()
