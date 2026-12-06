@@ -196,6 +196,29 @@ test('信任栅栏：非 loopback Host、跨站、异源 Origin 都拒（两条�
   });
 });
 
+test('信任栅栏：桌面转发不被 Referer 误杀（内核放行即放行）', async () => {
+  await withHome(undefined, async () => {
+    const handle = createSettingsApi({ extras: EXTRAS });
+    const desktop = fakeRequest({ referer: 'dsh-app://app/', site: 'same-origin' });
+
+    // 没有 connection（老宿主）：结构栅栏不看 Referer，桌面转发放行
+    assert.equal((await call(handle, desktop)).status, 200);
+
+    // 内核放行（{peer}）：直接放行，不再叠加结构栅栏
+    assert.equal((await call(handle, desktop, { admit: () => ({ peer: { id: 'p1' } }) })).status, 200);
+
+    // 内核拒绝：按内核状态码
+    assert.equal((await call(handle, desktop, { admit: () => ({ rejection: 403 }) })).status, 403);
+
+    // 内核抛错：503，不放行
+    assert.equal((await call(handle, desktop, { admit: () => { throw new Error('boom'); } })).status, 503);
+
+    // 旧版 API `requestRejection`：直接返回状态码
+    assert.equal((await call(handle, desktop, { requestRejection: () => undefined })).status, 200);
+    assert.equal((await call(handle, desktop, { requestRejection: () => 403 })).status, 403);
+  });
+});
+
 test('extras 抛错不影响 status：200，窗口与依赖为 null', async () => {
   await withHome(undefined, async () => {
     const handle = createSettingsApi({
