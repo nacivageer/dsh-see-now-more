@@ -59,8 +59,9 @@ function write(patch, files, extra = {}) {
   return { result, store: fs.store };
 }
 
-test('白名单：只认三个键', () => {
-  assert.deepEqual([...WRITABLE_KEYS].sort(), ['idleCaptureMin', 'imageKeep', 'imageTrigger']);
+test('白名单：只认这四个键', () => {
+  assert.deepEqual([...WRITABLE_KEYS].sort(),
+    ['idleCaptureMin', 'imageKeep', 'imageTrigger', 'windowRender']);
   const { result, store } = write({ tierCurve: 'perceptual' }, {});
   assert.equal(result.ok, false);
   assert.match(result.rejected[0], /不能改/);
@@ -165,6 +166,7 @@ test('档位展开：只认认得的组与档', () => {
   assert.deepEqual(expandSelection({ offload: 'light', idle: 'on' }), {
     imageTrigger: 300, imageKeep: 100, idleCaptureMin: 5,
   });
+  assert.deepEqual(expandSelection({ render: 'parity' }), { windowRender: 'parity' });
   assert.deepEqual(expandSelection({ nope: 'x' }), {});
   assert.deepEqual(expandSelection(null), {});
 });
@@ -189,4 +191,16 @@ test('反推：落在档上的组合对得上，其它是自定义', () => {
   assert.equal(bundlesSnapshot(values({ imageTrigger: 300, imageKeep: 50 })).find((b) => b.id === 'offload').value, null);
   assert.equal(bundlesSnapshot(values({ idleCaptureMin: 5 })).find((b) => b.id === 'idle').value, 'on');
   assert.equal(bundlesSnapshot(values({ idleCaptureMin: 12 })).find((b) => b.id === 'idle').value, null);
+});
+
+test('窗口呈现方式：默认 Tk，可切 parity', () => {
+  const render = BUNDLES.find((b) => b.id === 'render');
+  assert.equal(render.label, '窗口呈现方式');
+  assert.deepEqual(render.options.map((o) => o.label), ['Tk（默认）', 'parity']);
+  const snap = (patch) => bundlesSnapshot(
+    readTuning({ env: ENV, readFile: () => JSON.stringify(patch) }),
+  ).find((b) => b.id === 'render').value;
+  assert.equal(snap({}), 'tk');
+  assert.equal(snap({ windowRender: 'parity' }), 'parity');
+  assert.equal(snap({ windowRender: 'tk' }), 'tk');
 });

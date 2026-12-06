@@ -1019,6 +1019,21 @@ class LiveGlass:
         self._mic_pump = None
         self._protocol = WindowProtocol() if WindowProtocol is not None else None
         self._collapsed = False
+        # 折叠态改用独立 layered 条窗（2026-12-07）：Tk 根窗 withdraw，条窗负责
+        # 半透明垫板 + 不透明文字。`_strip_active` 只表示"条窗现在是可见的"；
+        # `_collapsed` 仍是状态机里的折叠态（外部协议、几何都认它）。
+        self._strip = None
+        self._strip_events: queue.Queue = queue.Queue()
+        self._strip_active = False
+        self._strip_unread = False
+        self._strip_state_key = None
+        # 两窗折叠条（2026-12-07）：原 Tk 折叠条内容不动，玻璃换成它背后一扇独立的
+        # layered 垫板（`examples/floating-chat/collapsed_panel.py`）。`_panel` 只表示
+        # 垫板窗活着；折叠状态仍看 `_collapsed`。
+        self._panel = None
+        self._panel_events: queue.Queue = queue.Queue()
+        self._panel_polling = False
+        self._panel_on = False
         self._saved_h = DEFAULT_H
         self._snapshot_done = False
         self._title_entry = None
@@ -1232,6 +1247,7 @@ class LiveGlass:
         self._replay_protocol()      # 先跳过旧事件，别让上一轮调试命令重跑
         self._claim_pid()            # 手动启动的窗口也要被插件认成"活着"
         self._layout()
+        self.root.after(120, self._poll_strip_events)
 
         self.root.deiconify()
         self.root.update_idletasks()
@@ -1458,6 +1474,15 @@ class LiveGlass:
         """
         try:
             want = keep_on_top_enabled(self._settings_cached())
+            if getattr(self, "_strip_active", False):
+                if bool(want) != bool(getattr(self, "_topmost_on", True)):
+                    self._topmost_on = bool(want)
+                    if self._strip is not None:
+                        self._strip.set_topmost(bool(want))
+                elif want and not self._hidden and self._strip is not None:
+                    self._strip.set_topmost(True)
+                self.root.after(800, self._keep_on_top)
+                return
             if bool(want) != bool(getattr(self, "_topmost_on", True)):
                 # 配置被**手改**（设置页那条路在 `_apply_topmost` 里当场同步过了）：
                 # 已经开着的弹窗也要跟着翻面，否则关掉置顶后它们仍然压在别的应用上面。
@@ -1536,6 +1561,11 @@ class LiveGlass:
                 except Exception:
                     pass
             self._follow_dialogs_topmost(bool(on))
+            if getattr(self, "_strip_active", False) and self._strip is not None:
+                self._strip.set_topmost(bool(on))
+            if self._panel is not None:
+                # 垫板插在 Tk 窗后面，翻置顶时跟着翻（否则一块留给上面的窗看）
+                self._panel.set_topmost(bool(on))
         except Exception as exc:
             print("apply topmost failed:", repr(exc), flush=True)
 
@@ -1565,6 +1595,17 @@ class LiveGlass:
         两步都不激活、不抢焦点，结束时的 topmost 位是 false —— **开关本身没动**
         （`see-now.json` 的 keepOnTop 还是 false，看门狗下一拍也不会把它顶起来）。
         """
+        if getattr(self, "_strip_active", False) and self._strip is not None:
+            try:
+                keep = keep_on_top_enabled(self._settings_cached())
+                self._strip.set_topmost(True)
+                self._strip.show(self._x, self._y, self._strip_state())
+                if not keep:
+                    # 和 Tk 那条一致：临时翻一次 topmost 抬到普通窗口最前，随后退回
+                    self.root.after(160, lambda: self._strip and self._strip.set_topmost(False))
+            except Exception:
+                pass
+            return
         if keep_on_top_enabled(self._settings_cached()):
             self._apply_topmost(True)
             return
@@ -1994,9 +2035,43 @@ class LiveGlass:
         except Exception:
             pass
 
+    def _poll_strip_chat(self) -> None:
+        """折叠条可见时的 250ms 轮询：只收消息/协议，不重排 Tk 画布。"""
+        try:
+            events = self._drain_protocol()
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") == "control":
+                    self._apply_control(event)
+                    continue
+                if event.get("type") not in ("message", "meta"):
+                    continue
+                ev = dict(event)
+                ev.setdefault("sid", getattr(self, "_bound_full", ""))
+                msg = ChatFeed.parse(json.dumps(ev, ensure_ascii=False))
+                if self.feed.add(msg) and msg is not None:
+                    if str(msg.get("role") or "") == "assistant":
+                        self._strip_unread = True
+            n0 = len(self.feed.messages)
+            if self.feed.poll():
+                new = self.feed.messages[n0:]
+                if any(str(m.get("role") or "") == "assistant" for m in new):
+                    self._strip_unread = True
+            self._strip_sync()
+        except Exception as exc:
+            import traceback
+            print("strip poll error", exc, flush=True)
+            print(traceback.format_exc(), flush=True)
+        if not self._stop.is_set():
+            self.root.after(250, self._poll_chat)
+
     def _poll_chat(self) -> None:
         try:
             self._sync_visible()
+            if getattr(self, "_strip_active", False):
+                self._poll_strip_chat()
+                return
             for event in self._drain_protocol():
                 self._render_event(event)
             if self._mic_proc is not None and self._mic_proc.poll() is not None:
@@ -2096,6 +2171,23 @@ class LiveGlass:
         raise_req = bool(raise_at and raise_at != self._last_raise_at)
         if raise_req:
             self._last_raise_at = raise_at
+        if getattr(self, "_strip_active", False):
+            if want != self._hidden:
+                self._hidden = want
+                try:
+                    if self._strip is not None:
+                        if want:
+                            self._strip.hide()
+                        else:
+                            self._strip.show(self._x, self._y, self._strip_state())
+                except Exception as exc:
+                    print("strip visible sync failed:", repr(exc), flush=True)
+            elif raise_req and not want and self._strip is not None:
+                try:
+                    self._strip.show(self._x, self._y, self._strip_state())
+                except Exception:
+                    pass
+            return
         if want == self._hidden:
             if raise_req and not want:
                 self._raise_once()
@@ -2103,9 +2195,13 @@ class LiveGlass:
         self._hidden = want
         try:
             if want:
+                self._panel_hide()
                 self.root.withdraw()
             else:
                 self.root.deiconify()
+                if self._collapsed and self._two_window_enabled():
+                    # 藏起来时垫板跟着藏了；重新显示要把玻璃补回来（Tk 这边只留 KEY）
+                    self._panel_show(self._x, self._y)
                 self._raise_window()
                 # 藏起来期间 `_draw_focus_line()` 是早退的（只记标签、不画），
                 # 重新显示时那一行和标题栏的点都得补画一次，否则重新出现的第一屏
@@ -2999,7 +3095,332 @@ class LiveGlass:
 
     # ---- 折叠 ----
 
+    # ---- 折叠态：独立 layered 条窗（2026-12-07） ----
+
+    def _layered_strip_enabled(self) -> bool:
+        """新条窗是试验路径，默认关；`DSH_SEE_LAYERED_STRIP=1` 才启用。
+
+        2026-12-07 先回退：独立条窗只搬了名字/状态/两个按钮，原折叠条的会话 ID、
+        条数、本插件设置、新消息气泡都还没搬，不能拿它顶替成品。等两窗方案
+        （原 Tk 折叠条 + 独立垫板）做完再谈默认值。
+        """
+        return os.environ.get("DSH_SEE_LAYERED_STRIP") == "1"
+
+    def _two_window_enabled(self) -> bool:
+        """两窗折叠条：原 Tk 折叠条（内容/交互不动）+ 背后无文字 layered 垫板。
+
+        开关在 `see-now.json` 的 `windowRender`（DSH 设置页的「窗口呈现方式」）：
+        选 `parity` 才走两窗，默认 `tk` = 抓屏玻璃条。窗在**每次折叠时现读**，
+        改完下一次折叠生效，不用重启 DSH。`DSH_SEE_TWO_WINDOW=1/0` 是调试用的硬覆盖
+        （隔离实例验 parity 时用，见 `docs/tasks/collapsed-strip-parity.md`）。
+        """
+        env = os.environ.get("DSH_SEE_TWO_WINDOW")
+        if env is not None:
+            return env == "1"
+        try:
+            return str(self._settings_read().get("windowRender") or "tk") == "parity"
+        except Exception:
+            return False
+
+    def _two_window_mode(self) -> bool:
+        """这一帧到底走不走两窗（垫板真起来了才算，起不来退回抓屏玻璃条）。"""
+        return bool(getattr(self, "_panel_on", False))
+
+    def _panel_state(self) -> dict:
+        """垫板要画什么：标题条玻璃、气泡底板、以及 ▾/✕ 的放大判定区。"""
+        w, h = self._geo.width, self._geo.height
+        try:
+            x0, y0, x1, y1 = self._geo.slabs[0][:4]
+            slab = (int(x0), int(y0), int(x1), int(y1))
+        except Exception:
+            slab = (12, 12, w - 12, 66)
+        n = getattr(self, "_notif", None)
+        bubble = tuple(int(v) for v in n["bubble"]) if n else None
+        hits = []
+        for rect, kind in ((getattr(self, "_title_tri_rect", None), "panel_expand"),
+                           (getattr(self, "_title_close_rect", None), "panel_close")):
+            if rect:
+                hits.append((int(rect[0]), int(rect[1]),
+                             int(rect[2]), int(rect[3]), kind))
+        return {"width": w, "height": h, "slab": slab,
+                "bubble": bubble, "hits": hits}
+
+    def _panel_show(self, x: int, y: int) -> bool:
+        if not self._two_window_enabled():
+            return False
+        try:
+            if self._panel is None:
+                from collapsed_panel import CollapsedPanel
+                self._panel = CollapsedPanel(
+                    self._panel_events, tk_hwnd=self._hwnd_root(),
+                    width=max(120, int(self._geo.width)),
+                    height=max(60, int(self._geo.height)))
+                if not self._panel.wait_ready(3.0):
+                    raise RuntimeError("panel not ready")
+            self._panel.show(int(x), int(y), self._panel_state())
+            self._panel_on = True
+            self._start_panel_poll()
+            return True
+        except Exception as exc:
+            print("glass panel init failed:", repr(exc), flush=True)
+            panel, self._panel = self._panel, None
+            self._panel_on = False
+            if panel is not None:
+                try:
+                    panel.quit()
+                except Exception:
+                    pass
+            return False
+
+    def _panel_update(self) -> None:
+        panel = getattr(self, "_panel", None)
+        if panel is None or not self._panel_on:
+            return
+        if not getattr(self, "_collapsed", False):
+            return
+        try:
+            panel.update(self._panel_state())
+        except Exception as exc:
+            print("glass panel update failed:", repr(exc), flush=True)
+
+    def _panel_hide(self) -> None:
+        panel = getattr(self, "_panel", None)
+        if panel is not None:
+            try:
+                panel.hide()
+            except Exception:
+                pass
+
+    def _panel_shutdown(self) -> None:
+        panel = self._panel
+        self._panel = None
+        self._panel_polling = False
+        if panel is not None:
+            try:
+                panel.quit()
+            except Exception:
+                pass
+
+    def _panel_follow(self, x, y) -> None:
+        """Tk 自己拖动时把垫板挪到同一坐标（垫板用异步 SetWindowPos，不卡 Tk）。"""
+        panel = getattr(self, "_panel", None)
+        if panel is not None:
+            try:
+                panel.move_to(int(x), int(y))
+            except Exception:
+                pass
+
+    def _start_panel_poll(self) -> None:
+        if getattr(self, "_panel_polling", False):
+            return
+        self._panel_polling = True
+        self.root.after(50, self._poll_panel_events)
+
+    def _poll_panel_events(self) -> None:
+        """垫板回传的事件：展开 / 关闭 / 拖完的新位置（拖动过程不回传，垫板自己走）。"""
+        panel = getattr(self, "_panel", None)
+        if panel is None:
+            self._panel_polling = False
+            return
+        try:
+            while True:
+                ev = self._panel_events.get_nowait()
+                kind = ev[0]
+                if kind == "panel_expand":
+                    if self._collapsed:
+                        self._toggle_collapse_tk()
+                elif kind == "panel_close":
+                    self._close()
+                    return
+                elif kind == "panel_moved" and len(ev) >= 3:
+                    self._x, self._y = int(ev[1]), int(ev[2])
+                    self._sync_pos()
+                    self._save_geometry()
+                elif kind == "panel_wheel" and len(ev) >= 2:
+                    n = getattr(self, "_notif", None)
+                    if self._collapsed and n and n.get("overflow"):
+                        step = NOTIF_SCROLL_STEP * max(1, n["ls"])
+                        self._notif_scroll_by(-step if int(ev[1]) > 0 else step)
+        except queue.Empty:
+            pass
+        except Exception as exc:
+            print("glass panel event error:", repr(exc), flush=True)
+        if not self._stop.is_set() and self._panel is not None:
+            self.root.after(50, self._poll_panel_events)
+        else:
+            self._panel_polling = False
+
     def toggle_collapse(self, _event=None):
+        if not self._layered_strip_enabled():
+            return self._toggle_collapse_tk(_event)
+        if getattr(self, "_strip_active", False):
+            return self._expand_from_strip()
+        return self._collapse_to_strip()
+
+    def _ensure_strip(self) -> bool:
+        if self._strip is not None:
+            return True
+        try:
+            from collapsed_strip import CollapsedStrip
+            self._strip = CollapsedStrip(
+                self._strip_events,
+                width=max(120, int(self._geo.width)),
+                height=collapsed_height(),
+                alpha=225,
+                topmost=bool(self._topmost_on),
+            )
+            if not self._strip.wait_ready(3.0):
+                raise RuntimeError("strip not ready")
+            return True
+        except Exception as exc:
+            print("layered strip init failed:", repr(exc), flush=True)
+            self._strip = None
+            return False
+
+    def _strip_state(self) -> dict:
+        sid = str(getattr(self, "_bound_sid", "") or
+                  getattr(self, "_bound_full", "") or "")
+        status = str(getattr(self.feed, "status", "") or "")
+        if self._strip_unread:
+            status = "新消息"
+        return {
+            "name": str(self.name or "DSH"),
+            "sid": sid,
+            "status": status,
+            "unread": bool(self._strip_unread),
+            "focus": self._focus_info()[1],
+            "width": max(120, int(self._geo.width)),
+            "height": collapsed_height(),
+            "topmost": bool(self._topmost_on),
+        }
+
+    def _strip_sync(self) -> None:
+        if not getattr(self, "_strip_active", False) or self._strip is None:
+            return
+        st = self._strip_state()
+        if st == getattr(self, "_strip_state_key", None):
+            return
+        self._strip_state_key = st
+        try:
+            self._strip.update(st)
+        except Exception as exc:
+            print("layered strip update failed:", repr(exc), flush=True)
+
+    def _poll_strip_events(self) -> None:
+        try:
+            while True:
+                try:
+                    ev = self._strip_events.get_nowait()
+                except queue.Empty:
+                    break
+                kind = ev[0]
+                if kind == "expand":
+                    self._expand_from_strip()
+                elif kind == "close":
+                    self._close()
+                    return
+                elif kind == "moved" and len(ev) >= 3:
+                    self._x, self._y = int(ev[1]), int(ev[2])
+                    self._save_geometry_strip()
+        except Exception as exc:
+            print("strip event error:", repr(exc), flush=True)
+        if not self._stop.is_set():
+            self.root.after(100, self._poll_strip_events)
+
+    def _save_geometry_strip(self) -> None:
+        h = max(MIN_H, int(getattr(self, "_saved_h", DEFAULT_H) or DEFAULT_H))
+        write_config({"geometry": f"{max(MIN_W, int(self._geo.width))}x{h}"
+                                  f"+{int(self._x)}+{int(self._y)}"})
+
+    def _collapse_to_strip(self):
+        if self._collapsed:
+            return
+        self._clear_sel()
+        self._sync_pos()
+        extra = getattr(self, "_input_extra", 0)
+        self._saved_h = max(MIN_H, int(self._geo.height) - extra)
+        w = max(MIN_W, int(self._geo.width))
+        x, y = int(self._x), int(self._y)
+        if not self._ensure_strip():
+            return self._toggle_collapse_tk()
+        self._collapsed = True
+        self._strip_active = True
+        self._strip_unread = False
+        self._strip_state_key = None
+        self._input_extra = 0
+        self._input_expanded = False
+        self._pause.set()
+        try:
+            self.root.withdraw()
+            if not self._hidden:
+                self._strip.show(x, y, self._strip_state())
+            self._strip.set_topmost(bool(self._topmost_on))
+            self._save_geometry_strip()
+            try:
+                if self._protocol is not None:
+                    self._protocol.action("collapse")
+            except Exception:
+                pass
+        except Exception as exc:
+            print("layered strip show failed:", repr(exc), flush=True)
+            self._strip_active = False
+            self._collapsed = False
+            try:
+                self.root.deiconify()
+            except Exception:
+                pass
+            return self._toggle_collapse_tk()
+
+    def _expand_from_strip(self):
+        if not getattr(self, "_strip_active", False):
+            return
+        self._strip_active = False
+        self._collapsed = False
+        if self._strip is not None:
+            try:
+                self._strip.hide()
+            except Exception:
+                pass
+        self._strip_unread = False
+        self._strip_state_key = None
+        if self._hidden:
+            return
+        w = max(MIN_W, int(self._geo.width))
+        h = max(MIN_H, int(getattr(self, "_saved_h", DEFAULT_H) or DEFAULT_H))
+        try:
+            self._set_geometry(Geometry.for_size(w, h, pad=getattr(self, "_pad", 0)))
+            self.root.deiconify()
+            self.root.geometry(f"{w}x{h}+{int(self._x)}+{int(self._y)}")
+            self._layout(seed=True)
+            self.root.update_idletasks()
+            self._pause.clear()
+            self._save_geometry()
+            try:
+                if self._protocol is not None:
+                    self._protocol.action("expand")
+            except Exception:
+                pass
+            self._raise_window()
+        except Exception as exc:
+            print("layered strip expand failed:", repr(exc), flush=True)
+            self._pause.clear()
+
+    def _strip_shutdown(self) -> None:
+        self._strip_active = False
+        strip = self._strip
+        self._strip = None
+        if strip is not None:
+            try:
+                strip.hide()
+            except Exception:
+                pass
+            try:
+                strip.quit()
+            except Exception:
+                pass
+
+    def _toggle_collapse_tk(self, _event=None):
+        # 旧 Tk 折叠路径（抓屏玻璃条）。DSH_SEE_LAYERED_STRIP=0 时回退到这里。
         # 收起/展开会换一整套画布，气泡选区不再对应任何字：先清掉（2026-11-10）
         self._clear_sel()
         # 2026-12-06：「关联变更」展开条整块删掉了，折叠时没有输入行要收。
@@ -3030,18 +3451,34 @@ class LiveGlass:
             self._collapse_rect = None
             # 先换成折叠尺寸的几何，再按它裁上一帧，否则圆角遮罩还是整窗高度
             self._set_geometry(Geometry.for_size(self._geo.width, collapsed_height()))
-            # dxcam 的帧来自它自己的采集线程：必须**常开** WDA 才能把它排除掉，
-            # 否则每次抓到的垫图里都带着上一帧的自己，刷新就变成"叠加"（2026-11-06 实报）。
-            # 代价：收起态窗在截图/录屏里看不到（展开态不受影响）。
-            # 调试（DSH_SEE_WDA=0）：不常开 —— 代价是抓垫图退回 mss（见 `_grab_backdrop`）。
-            self._set_exclude(not DEBUG_NO_WDA)
-            # 抓一块带留白的垫图当底（抓不到就退化成没有垫图、只剩遮罩）
-            self._grab_collapsed_bg()
+            _two_win = self._two_window_enabled()
+            self._panel_on = _two_win
+            if _two_win:
+                # 两窗不抓屏：把展开态可能开着的 WDA 关掉，折叠条才能被截图/录屏看见
+                self._set_exclude(False)
+            if not _two_win:
+                # dxcam 的帧来自它自己的采集线程：必须**常开** WDA 才能把它排除掉，
+                # 否则每次抓到的垫图里都带着上一帧的自己，刷新就变成"叠加"（2026-11-06 实报）。
+                # 代价：收起态窗在截图/录屏里看不到（展开态不受影响）。
+                # 调试（DSH_SEE_WDA=0）：不常开 —— 代价是抓垫图退回 mss（见 `_grab_backdrop`）。
+                self._set_exclude(not DEBUG_NO_WDA)
+                # 抓一块带留白的垫图当底（抓不到就退化成没有垫图、只剩遮罩）
+                self._grab_collapsed_bg()
             self._collapsed_frame = None
             self._coll_prev = None
             self.root.geometry(f"{self._geo.width}x{self._geo.height}+{self._x}+{self._y}")
             self._layout()
+            if _two_win:
+                # 必须等这一帧画完再上垫板：▾/✕ 的判定区是 `_draw_header` 里产出的
+                if not self._panel_show(self._x, self._y):
+                    # 垫板起不来：当场退回抓屏玻璃条，别留一扇全 KEY 的透明窗
+                    self._panel_on = False
+                    self._set_exclude(not DEBUG_NO_WDA)
+                    self._grab_collapsed_bg()
+                    self._layout()
         else:
+            self._panel_hide()
+            self._panel_on = False
             self._clear_notification()
             self._collapsed_frame = None
             self._coll_photo = None
@@ -3164,6 +3601,18 @@ class LiveGlass:
         self._ovl_img, self._ovl_key = img, key
         return img
 
+    def _setup_collapsed_plain(self, c, w: int, h: int) -> None:
+        """两窗折叠态的画布：什么都不铺，整块保持 KEY（透明 + 点击穿透）。
+
+        玻璃由背后的垫板画；这里只清掉旧垫图/遮罩的引用，免得拖动同步去挪一张
+        不存在的图（`_move_collapsed_backdrop` 见到 `_bg_item is None` 会直接返回）。
+        """
+        self._bg_photo = None
+        self._bg_item = None
+        self._bg = None
+        self._ovl_photo = None
+        self._coll_gen_shown = getattr(self, "_coll_gen", 0)
+
     def _setup_collapsed_layers(self, c, w: int, h: int) -> None:
         """收起态画面 = 带留白的垫图（屏幕坐标）+ 窗口大小的遮罩层。"""
         try:
@@ -3247,6 +3696,8 @@ class LiveGlass:
 
     def _grab_collapsed_bg(self) -> None:
         """抓一块带留白的垫图（收起 / 气泡出现 / 松手时用）。"""
+        if self._two_window_mode():
+            return          # 两窗模式没有垫图：玻璃在独立垫板里，不抓屏
         geo = self._geo
         try:
             l, t, _r, _b = self._bbox()
@@ -3263,6 +3714,8 @@ class LiveGlass:
         """静止时定期重抓垫图：画面没变就只花一次抓屏，不重传图。"""
         if not self._collapsed or getattr(self, "_hidden", False):
             return
+        if self._two_window_mode():
+            return          # 两窗模式不维护垫图
         if PREVIEW or SNAPSHOT or self._solid:
             return
         now = time.time()
@@ -3301,6 +3754,8 @@ class LiveGlass:
         """
         if not self._collapsed:
             return
+        if self._two_window_mode():
+            return          # 两窗模式不维护垫图
         bg = getattr(self, "_coll_bg", None)
         if bg is None:
             return
@@ -3329,6 +3784,8 @@ class LiveGlass:
         用户实报「气泡出现后拖动还是延迟」。后台抓、主线程只负责裁+贴，互不打架。
         40ms 是用户定的：拖动本来就只拖一小会，CPU 高一点可以接受。
         """
+        if self._two_window_mode():
+            return          # 两窗模式拖动不抓屏：垫板固定材料，Tk 内容不动
         if getattr(self, "_drag_worker_alive", False):
             return
         try:
@@ -4001,6 +4458,8 @@ class LiveGlass:
 
         `seed=True` 时按新尺寸缩放上一帧先顶着（缩放/展开的过渡帧）。
         """
+        if getattr(self, "_strip_active", False):
+            return
         c = self.canvas
         geo = self._geo
         w, h = geo.width, geo.height
@@ -4008,8 +4467,12 @@ class LiveGlass:
         c.delete("all")
         self.text.reset()
         if self._collapsed:
-            # 收起态：垫图 + 遮罩层（垫图钉在屏幕坐标，拖动只挪图）
-            self._setup_collapsed_layers(c, w, h)
+            if self._two_window_mode():
+                # 两窗折叠态：画布保持 KEY（被 -transparentcolor 抠空），玻璃交给背后垫板
+                self._setup_collapsed_plain(c, w, h)
+            else:
+                # 收起态：垫图 + 遮罩层（垫图钉在屏幕坐标，拖动只挪图）
+                self._setup_collapsed_layers(c, w, h)
         else:
             self._bg = c.create_image(0, 0, anchor="nw")
             frame = self._last_frame
@@ -4043,6 +4506,9 @@ class LiveGlass:
                                           width=BAR_THICK, fill=self._bar_color,
                                           capstyle="round")
             self._draw_notification()
+            if self._two_window_mode():
+                # 气泡 78↔188：垫板跟着长高/缩回；▾/✕ 判定区也是这次画的
+                self._panel_update()
             self.text.refresh()
             return
 
@@ -8970,6 +9436,9 @@ class LiveGlass:
         """聊天流变了就重排；Entry 的草稿和焦点要保住（它在 _layout 里复用）。"""
         if not hasattr(self, "canvas"):
             return
+        if getattr(self, "_strip_active", False):
+            self._strip_sync()
+            return
         self._layout()
         if self._last_frame is not None:
             self._adapt_now(self._last_frame)
@@ -8989,6 +9458,8 @@ class LiveGlass:
         """
         if getattr(self, "_plain", True):
             return
+        if self._two_window_mode() and getattr(self, "_collapsed", False):
+            return          # 两窗折叠态的"背景"是固定材料垫板，没有明暗可翻
         self.text.adapt(frame)
 
     def _adapt_bar(self, frame) -> None:
@@ -9260,6 +9731,12 @@ class LiveGlass:
 
     def _tick(self) -> None:
         self._beat()
+        if getattr(self, "_strip_active", False):
+            if not self._hidden:
+                self._poll_bound_session()
+                self._strip_sync()
+            self.root.after(500, self._tick)
+            return
         # 隐藏时**没有画面要贴**：主循环从 `INTERVAL_MS`（4ms）放到 100ms。
         # `_poll_chat` 是另一条独立链（250ms），读协议、读配置、检测"重新显示"都不受影响；
         # 不放慢的话，光这一条空转就吃掉 ~13% 的一个核（2026-11-16 实测：隐藏前后
@@ -12780,8 +13257,14 @@ class LiveGlass:
         # 预览窗 / 设置卡都是独立 Toplevel：主窗关掉时必须一起走，否则留一张图/一块面板挂在桌面上
         self._close_viewer()
         self._close_settings()
+        was_strip = getattr(self, "_strip_active", False)
+        self._strip_shutdown()
+        self._panel_shutdown()
         try:
-            self._save_geometry()
+            if was_strip:
+                self._save_geometry_strip()
+            else:
+                self._save_geometry()
             self._stop_mic()
             self._stop.set()
             self._pause.set()
@@ -13084,6 +13567,7 @@ class LiveGlass:
             self._applied_x, self._applied_y = nx, ny
             if self._collapsed:
                 self._move_collapsed_backdrop(nx, ny)
+                self._panel_follow(nx, ny)
 
     def _release(self, e):
         t0 = time.perf_counter()
@@ -13148,6 +13632,7 @@ class LiveGlass:
         if target is not None and self._collapsed:
             try:                       # 合并/死区可能吞掉最后几帧，松手补到最终位置
                 self.root.geometry(f"+{target[0]}+{target[1]}")
+                self._panel_follow(target[0], target[1])
             except Exception:
                 pass
         self._sync_pos()

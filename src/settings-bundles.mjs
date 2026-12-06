@@ -5,9 +5,10 @@
  * 每档的可选值一起送给页面，页面只负责画按钮；写回时页面把选中档展开成具体键，
  * Host 再按白名单校验。两边各写一份映射表迟早会漂。
  *
- * 为什么只有这两组：
+ * 为什么只有这三组：
  * - `省图力度`：`imageTrigger` / `imageKeep` 是同一个机制的两半，能说成一句人话；
- * - `闲置自动闭眼`：`idleCaptureMin` 单一键，防的是 `start` 完忘了 `stop`。
+ * - `闲置自动闭眼`：`idleCaptureMin` 单一键，防的是 `start` 完忘了 `stop`；
+ * - `窗口呈现方式`：折叠条两套画法（Tk / parity），2026-12-07 加，单一键 `windowRender`。
  *
  * 不做的（2026-12-06 定）：
  * - 「陪看时长」：`maxAutonomousWakes` 是**次数**、`idleStopMin` 只在**没开窗**时判，
@@ -62,6 +63,22 @@ export const BUNDLES = Object.freeze([
       if (!values) return null;
       if (values.idleCaptureMin === 5) return 'on';
       if (values.idleCaptureMin === 0) return 'off';
+      return null;
+    },
+  },
+  {
+    id: 'render',
+    label: '窗口呈现方式',
+    hint: '折叠条用哪套画法：Tk = 现在的抓屏玻璃条；parity = 原条内容全部保留，背后加一块独立的半透明垫板',
+    effect: '保存后下一次折叠生效（不用重启 DSH）',
+    options: [
+      { value: 'tk', label: 'Tk（默认）', patch: { windowRender: 'tk' } },
+      { value: 'parity', label: 'parity', patch: { windowRender: 'parity' } },
+    ],
+    match(values) {
+      if (!values) return null;
+      if (values.windowRender === 'tk') return 'tk';
+      if (values.windowRender === 'parity') return 'parity';
       return null;
     },
   },

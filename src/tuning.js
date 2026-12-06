@@ -40,6 +40,14 @@ export const TUNING_DEFAULTS = Object.freeze({
    */
   enabled: true,
   /**
+   * 折叠条用哪套画法（2026-12-07）：`tk`（默认，抓屏玻璃条）/ `parity`（原 Tk 条内容
+   * + 背后一块独立的 layered 半透明垫板，两窗）。
+   *
+   * 只影响**折叠态**：展开态仍是原来的 Tk + 玻璃帧，两套共用。
+   * 窗在**下一次折叠**时现读，不用重启 DSH；设置页的「窗口呈现方式」改的就是它。
+   */
+  windowRender: 'tk',
+  /**
    * 关掉悬浮窗之后默认干什么：`stop`（收工，默认）/ `ears`（留耳）/ `rise`（可抬头）/
    * `ghost`（隐身）。未配置 = 收工 = 老行为。
    */
@@ -432,9 +440,19 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
     else warnings.push(`enabled 只能是 true / false（收到 ${JSON.stringify(raw.enabled)}），已用默认 true`);
   }
 
+  /** 折叠条画法：`tk`（抓屏玻璃条）/ `parity`（原条内容 + 独立垫板）。写错回默认并报出来。 */
+  let windowRender = TUNING_DEFAULTS.windowRender;
+  if (raw.windowRender !== undefined) {
+    const want = typeof raw.windowRender === 'string' ? raw.windowRender.trim() : '';
+    if (want === 'tk' || want === 'parity') windowRender = want;
+    else {
+      warnings.push('windowRender 只能是 tk / parity'
+        + `（收到 ${JSON.stringify(raw.windowRender)}），已用默认 tk`);
+    }
+  }
+
   /** 关掉悬浮窗之后默认行为。写错值回默认 `stop`（= 现在这套行为），并报出来。 */
-  let onWindowClose = TUNING_DEFAULTS.onWindowClose;
-  if (raw.onWindowClose !== undefined) {
+  let onWindowClose = TUNING_DEFAULTS.onWindowClose;  if (raw.onWindowClose !== undefined) {
     const want = typeof raw.onWindowClose === 'string' ? raw.onWindowClose.trim() : '';
     if (WINDOW_CLOSE_MODES.includes(want)) onWindowClose = want;
     else {
@@ -626,6 +644,7 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
 
   return {
     enabled,
+    windowRender,
     onWindowClose,
     maxAutonomousWakes,
     idleStopMin,
@@ -682,12 +701,12 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
 // ------------------------------------------------------------------ 写回（设置页的档位）
 
 /**
- * 设置页能写的键（2026-12-06）。**只有这两组档位用到的三个**。
+ * 设置页能写的键（2026-12-06 起；2026-12-07 加 `windowRender`）。**只放档位用到的键**。
  *
  * 白名单不是「先放开以后再收」：写能力范围就到这里。其它键（`tierCurve`、
  * `missedGapSec`、`listen` 的引擎参数……）是开发者调参面，继续手改 JSON。
  */
-export const WRITABLE_KEYS = Object.freeze(['imageTrigger', 'imageKeep', 'idleCaptureMin']);
+export const WRITABLE_KEYS = Object.freeze(['imageTrigger', 'imageKeep', 'idleCaptureMin', 'windowRender']);
 
 /** 读原始 JSON（不做校验）——合并时要保住用户手写、而页面不认识的键。 */
 function readRaw(env, readFile) {

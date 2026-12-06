@@ -249,10 +249,11 @@ def p(line=''):
 
 
 def find_candidates():
-    """python 进程里的 Tk 顶层窗。不按标题挑：标题是可以改的（_commit_title）。"""
+    """python 进程里的 Tk 顶层窗 + 折叠条的 layered 原生窗。"""
     out = []
     for h in enum_windows():
-        if class_of(h) != 'TkTopLevel':
+        cls = class_of(h)
+        if not (cls == 'TkTopLevel' or cls.startswith('DshSeeCollapsedStrip_')):
             continue
         exe = os.path.basename(exe_of(pid_of(h))).lower()
         if exe in ('python.exe', 'pythonw.exe'):
@@ -371,7 +372,9 @@ def run(argv):
     # 单飞只看**主窗**：弹窗都带属主，而且 Tk 给所有 Toplevel 都用同一个 WM_NAME，
     # 按标题数会把「开着设置卡 + 一张确认卡」数成 3 个实例（2026-11-27 实测的假红）。
     main_count = len([d for d in same_pid
-                      if (d['cls'] or '').startswith('Tk') and not d['owner']])
+                      if not d['owner']
+                      and ((d['cls'] or '').startswith('Tk')
+                           or (d['cls'] or '').startswith('DshSeeCollapsedStrip_'))])
 
     # 0. 配置先读：顶置位的期望值由 keepOnTop 决定（关掉时窗口就不该在 topmost 带）
     state_verdict, state_detail, raw = read_state_file()
@@ -451,7 +454,7 @@ def run(argv):
     x, y, w, h = target['rect']
     vx, vy = u32.GetSystemMetrics(SM_XVIRTUALSCREEN), u32.GetSystemMetrics(SM_YVIRTUALSCREEN)
     vw, vh = u32.GetSystemMetrics(SM_CXVIRTUALSCREEN), u32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
-    on_screen = w >= 100 and h >= 80 and x + w > vx and y + h > vy and x < vx + vw and y < vy + vh
+    on_screen = w >= 100 and h >= 60 and x + w > vx and y + h > vy and x < vx + vw and y < vy + vh
     results.append(('on-screen', 'PASS' if on_screen else 'FAIL',
                     '%dx%d at (%d,%d) in virtual screen %dx%d at (%d,%d)'
                     % (w, h, x, y, vw, vh, vx, vy)))
