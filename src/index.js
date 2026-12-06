@@ -23,7 +23,7 @@ import { condenseForSpeech } from './condense.js';
 import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
 import { ANNOUNCE_REGISTER, LONG_HINT_LINE, PRESET_ANNOUNCE, PRESET_REMINDER, PRESET_WANTS_VISION, RESULT_KINDS, RESTART_BACK_OBSERVER, announceFor, notifyLine } from './canned-lines.js';
 import { isRestartReceiptEvent, pickRestartBack, pickRestartNotice } from './restart-lines.js';
-import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText } from './listen.js';
+import { describeAcoustic, describeCoverage, describeEvents, markSpeaking, soundText, findListenPython } from './listen.js';
 import { startLoop, HANGUP_NOTE } from './loop.js';
 import { wakeWithRetry, wakeSession, deliveryMode } from './timer.js';
 import { readTuning, tuningPath } from './tuning.js';
@@ -32,6 +32,7 @@ import { shouldIdleStop } from './idle.js';
 import { isHumanMessage } from './human.js';
 import { windowAlive, windowHidden, setWindowHidden, windowReport, windowLine, openWindow } from './window.js';
 import { registerOpenWindowRoute } from './open-window.js';
+import { registerSettingsRoute } from './settings-api.mjs';
 import { writeHostInfo, finishRestart, queueRestart, readRestartState, restartAlreadyText, restartLine, restartWakeText } from './host-info.js';
 import { pickRegion, loadRegion, clearRegion, regionText, saveTextRegion, clearTextRegion } from './region.js';
 import { pointAndWait, pointerEnabled } from './pointer.js';
@@ -3329,6 +3330,41 @@ async function registerAll(ctx) {
    * 同路径路由。没有 Web 载体时 `registerOpenWindowRoute` 自己静默跳过。
    */
   registerOpenWindowRoute(ctx, { log });
+
+  /**
+   * 设置页的只读状态（`GET /api/see-now-more/status`，2026-12-06）。
+   *
+   * 只读：`see-now.json` 里的阈值是开发者调参面，不是用户设置（见
+   * `docs/tasks/dsh-settings-page.md` 的「为什么改向」）。页面只显示「现在是什么」。
+   *
+   * Python 探测要真跑一次 `import pyaudiowpatch, numpy`（每个候选 800ms 上限），
+   * 所以缓存 5 分钟：状态页是「打开时看一眼」，不是监视线程。
+   */
+  const settingsExtras = (() => {
+    let python = null;
+    let pythonAt = 0;
+    return () => {
+      const now = Date.now();
+      if (now - pythonAt > 5 * 60_000) {
+        pythonAt = now;
+        try { python = findListenPython(); } catch { python = null; }
+      }
+      let asr = false;
+      try { asr = Boolean(ctx?.get?.('speechToText')); } catch { asr = false; }
+      let window = null;
+      try { window = windowReport(); } catch { /* 窗状态读不到不该让整页失败 */ }
+      return {
+        version: VERSION,
+        window,
+        deps: {
+          ffmpeg: { ok: Boolean(ffmpeg?.path), path: ffmpeg?.path ?? '', source: ffmpeg?.source ?? '' },
+          python: { ok: Boolean(python), path: python ?? '' },
+          asr: { ok: asr },
+        },
+      };
+    };
+  })();
+  registerSettingsRoute(ctx, { log, extras: settingsExtras });
 
   return () => { for (const d of disposers.reverse()) d?.(); };
 }

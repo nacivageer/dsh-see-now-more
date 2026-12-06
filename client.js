@@ -17,6 +17,8 @@ window.__ModuleLoader__.load({
     /** 字典命名空间；同一个名字要传给 Slot 注册的 `locale`。 */
     const NS = 'see-now-more';
     const SLOT = 'conversation.header.leading';
+    /** 设置页的 Slot 名（和上游 see-now / storyboard 同一个位置，id 不同）。 */
+    const SETTINGS_SLOT = 'settings.section';
 
     /**
      * 两条 Host 路由（和 `src/open-window.js` 的 `OPEN_PATH` / `CURRENT_PATH` 一致）。
@@ -24,6 +26,12 @@ window.__ModuleLoader__.load({
      */
     const OPEN_ROUTE = 'dsh-see-now-window/open';
     const CURRENT_ROUTE = 'dsh-see-now-window/current';
+
+    /**
+     * 只读状态路由（和 `src/settings-api.mjs` 的 `STATUS_PATH` 一致）。
+     * 2026-12-06 改向：这一页只显示状态，不再提供键编辑。
+     */
+    const STATUS_ROUTE = 'api/see-now-more/status';
 
     /** 渲染层持久化「主窗当前会话」用的键（DSH 的 workspace 服务写的）。 */
     const CURRENT_KEY = 'dsh.sessions.current';
@@ -42,6 +50,29 @@ window.__ModuleLoader__.load({
         'state.bound-already': 'see-now window was already up — rebound to this session',
         'state.failed': 'Could not open the see-now window',
         'label.error': 'failed',
+        'settings.title': 'See Now More',
+        'settings.status': 'Status',
+        'settings.version': 'Version',
+        'settings.config': 'Config',
+        'settings.configMissing': 'not created yet',
+        'settings.window': 'Window',
+        'settings.deps': 'Dependencies',
+        'settings.windowAlive': 'running',
+        'settings.windowHidden': 'running (hidden)',
+        'settings.windowGone': 'process is gone',
+        'settings.windowNever': 'not opened yet',
+        'settings.windowUnknown': 'unknown',
+        'settings.windowDisabled': 'disabled by env',
+        'settings.inWindow': 'In the floating window',
+        'settings.inWindowHint': 'These live in the floating window → “本插件设置”:',
+        'settings.advanced': 'Wake count, stop lines, image offload and listening details stay in see-now.json — restart DSH after editing.',
+        'settings.open': 'Open window',
+        'settings.opening': 'Opening…',
+        'settings.opened': 'Opened',
+        'settings.openFailed': 'Could not open',
+        'settings.loading': 'Reading…',
+        'settings.loadFailed': 'Could not read status',
+        'settings.reload': 'Reload',
       },
       zh: {
         'action.open': '打开 see-now 悬浮窗',
@@ -53,6 +84,29 @@ window.__ModuleLoader__.load({
         'state.bound-already': '悬浮窗本来就在，已换绑到当前会话',
         'state.failed': '没能打开 see-now 悬浮窗',
         'label.error': '失败',
+        'settings.title': 'See Now More',
+        'settings.status': '状态',
+        'settings.version': '版本',
+        'settings.config': '配置',
+        'settings.configMissing': '还没写过',
+        'settings.window': '悬浮窗',
+        'settings.deps': '依赖',
+        'settings.windowAlive': '运行中',
+        'settings.windowHidden': '运行中（已隐藏）',
+        'settings.windowGone': '进程不在了',
+        'settings.windowNever': '没开过',
+        'settings.windowUnknown': '未知',
+        'settings.windowDisabled': '被环境变量关掉',
+        'settings.inWindow': '在悬浮窗里',
+        'settings.inWindowHint': '这些项在悬浮窗 →【本插件设置】里改：',
+        'settings.advanced': '叫醒次数、收工线、图库省略这些参数不在这一页——它们仍写在 see-now.json，改完重启 DSH。',
+        'settings.open': '打开悬浮窗',
+        'settings.opening': '正在打开…',
+        'settings.opened': '已打开',
+        'settings.openFailed': '没打开',
+        'settings.loading': '读取中…',
+        'settings.loadFailed': '状态没读出来',
+        'settings.reload': '重新读取',
       },
     };
 
@@ -69,6 +123,20 @@ window.__ModuleLoader__.load({
 .dsh-see-now-open__text{white-space:nowrap}
 .dsh-see-now-open__note{min-width:0;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dsh-see-now-open__note[data-tone=error]{color:var(--dsw-alias-state-error-primary)}
+.dsh-sn-set{display:flex;flex-direction:column;gap:14px;padding:2px 0 10px;font-size:13px;color:var(--dsw-alias-label-primary)}
+.dsh-sn-set__title{font-size:15px;font-weight:640;letter-spacing:.01em}
+.dsh-sn-set__card{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 55%,transparent)}
+.dsh-sn-set__h{font-size:12px;font-weight:620;color:var(--dsw-alias-label-secondary)}
+.dsh-sn-set__grid{display:grid;grid-template-columns:88px minmax(0,1fr);gap:6px 12px;font-size:12px;line-height:1.6}
+.dsh-sn-set__k{color:var(--dsw-alias-label-secondary)}
+.dsh-sn-set__v{color:var(--dsw-alias-label-primary);word-break:break-all}
+.dsh-sn-set__ok{color:var(--dsw-alias-state-success-primary)}
+.dsh-sn-set__bad{color:var(--dsw-alias-state-error-primary)}
+.dsh-sn-set__note{font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
+.dsh-sn-set__list{font-size:12px;line-height:1.9;color:var(--dsw-alias-label-primary)}
+.dsh-sn-set__row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dsh-sn-set__link{border:0;background:none;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;padding:0}
+.dsh-sn-set__link:hover{color:var(--dsw-alias-label-primary)}
 `;
 
     /** 窗格图标：一块带标题栏和圆点的面板，用 currentColor 画。 */
@@ -210,6 +278,141 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * 设置页的「在悬浮窗里」清单：**只列窗卡上真有的项**。
+     *
+     * 和 `examples/floating-chat/window.py` 的 `SETTINGS_ROWS` + 声音 / 朗读 / 预设 / 模式
+     * 一一对应；v2 每迁走一项就删一行。`test/settings-card.test.mjs` 之外另有一条跨文件
+     * 一致性测试（`test/settings-refs.test.mjs`），两个标签缺一个就会红。
+     */
+    const IN_WINDOW = [
+      '屏幕读取', '关窗后', '折叠气泡', '保持置顶', '指针',
+      '节奏', '清晰度', '排布容差', '感官模式', '预设',
+      '声音', '朗读范围', '音量', '检查当前选项是否生效', '重启 DSH',
+    ];
+
+    /** 悬浮窗状态 → 一句中文（`src/window.js` 的 `windowReport()` 形状）。 */
+    function windowText(tr, w) {
+      if (!w) return tr('settings.windowUnknown');
+      if (w.disabled) return tr('settings.windowDisabled');
+      if (w.alive) return w.hidden ? tr('settings.windowHidden') : tr('settings.windowAlive');
+      return w.pid ? tr('settings.windowGone') : tr('settings.windowNever');
+    }
+
+    function depMark(ok) {
+      return h('span', { className: ok ? 'dsh-sn-set__ok' : 'dsh-sn-set__bad' }, ok ? '✓' : '✗');
+    }
+
+    /**
+     * DSH 设置页的 `settings.section` 内容（2026-12-06 改向：**只读**）。
+     *
+     * 为什么不放键编辑：`see-now.json` 里的阈值 / 门槛是开发者调参面，不是成品用户的
+     * 设置（见 `docs/tasks/dsh-settings-page.md` 的「为什么改向」）。这一页回答三个问题：
+     * 现在是什么版本、配置在哪、窗和依赖在不在。
+     */
+    function SettingsPage({ t }) {
+      const tr = typeof t === 'function' ? t : (k) => DICT.zh[k] ?? k;
+      const [data, setData] = React.useState(null);
+      const [error, setError] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      const [note, setNote] = React.useState('');
+
+      const load = React.useCallback(async () => {
+        setError('');
+        try {
+          const response = await fetch(routeUrl(STATUS_ROUTE), { headers: { accept: 'application/json' } });
+          let body = null;
+          try { body = await response.json(); } catch { body = null; }
+          if (!response.ok || !body || body.ok !== true) {
+            setError(body?.error || `HTTP ${response.status}`);
+            return;
+          }
+          setData(body);
+        } catch (e) {
+          setError(String(e?.message ?? e));
+        }
+      }, []);
+
+      React.useEffect(() => { void load(); }, [load]);
+
+      const open = React.useCallback(async () => {
+        if (busy) return;
+        setBusy(true);
+        setNote(tr('settings.opening'));
+        try {
+          const response = await fetch(routeUrl(OPEN_ROUTE), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: '{}',
+          });
+          let body = null;
+          try { body = await response.json(); } catch { body = null; }
+          if (!response.ok || !body || body.ok !== true) {
+            setNote(`${tr('settings.openFailed')}：${body?.error || `HTTP ${response.status}`}`);
+            return;
+          }
+          setNote(tr('settings.opened'));
+        } catch (e) {
+          setNote(`${tr('settings.openFailed')}：${String(e?.message ?? e)}`);
+        } finally {
+          setBusy(false);
+        }
+      }, [busy, tr]);
+
+      return h('section', { className: 'dsh-sn-set' },
+        h('div', { className: 'dsh-sn-set__title' }, tr('settings.title')),
+        h('div', { className: 'dsh-sn-set__card' },
+          h('div', { className: 'dsh-sn-set__h' }, tr('settings.status')),
+          error
+            ? h('div', { className: 'dsh-sn-set__note dsh-sn-set__bad' },
+              `${tr('settings.loadFailed')}：${error}`)
+            : null,
+          !data && !error
+            ? h('div', { className: 'dsh-sn-set__note' }, tr('settings.loading'))
+            : null,
+          data
+            ? h('div', { className: 'dsh-sn-set__grid' },
+              h('span', { className: 'dsh-sn-set__k' }, tr('settings.version')),
+              h('span', { className: 'dsh-sn-set__v' }, data.version || '—'),
+              h('span', { className: 'dsh-sn-set__k' }, tr('settings.config')),
+              h('span', { className: 'dsh-sn-set__v' },
+                data.path + (data.exists ? '' : `（${tr('settings.configMissing')}）`)),
+              h('span', { className: 'dsh-sn-set__k' }, tr('settings.window')),
+              h('span', { className: 'dsh-sn-set__v' }, windowText(tr, data.window)),
+              h('span', { className: 'dsh-sn-set__k' }, tr('settings.deps')),
+              h('span', { className: 'dsh-sn-set__v' },
+                'ffmpeg ', depMark(data.deps?.ffmpeg?.ok), ' · ',
+                'ASR ', depMark(data.deps?.asr?.ok), ' · ',
+                'Python ', depMark(data.deps?.python?.ok)),
+            )
+            : null,
+          data?.warnings?.length
+            ? h('div', { className: 'dsh-sn-set__note dsh-sn-set__bad' }, data.warnings.join('；'))
+            : null,
+          h('div', { className: 'dsh-sn-set__row' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-see-now-open__btn',
+              disabled: busy,
+              onClick: open,
+            }, busy ? tr('settings.opening') : tr('settings.open')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-sn-set__link',
+              onClick: () => void load(),
+            }, tr('settings.reload')),
+            note ? h('span', { className: 'dsh-sn-set__note' }, note) : null,
+          ),
+        ),
+        h('div', { className: 'dsh-sn-set__card' },
+          h('div', { className: 'dsh-sn-set__h' }, tr('settings.inWindow')),
+          h('div', { className: 'dsh-sn-set__note' }, tr('settings.inWindowHint')),
+          h('div', { className: 'dsh-sn-set__list' }, IN_WINDOW.join(' · ')),
+          h('div', { className: 'dsh-sn-set__note' }, tr('settings.advanced')),
+        ),
+      );
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
@@ -217,6 +420,20 @@ window.__ModuleLoader__.load({
         ctx.effect(
           () => ctx.slots.inject(SLOT, () => ctx.slots.register({ name: SLOT, locale: NS }, SeeNowOpen)),
           'see-now-more: header entry',
+        );
+        /**
+         * DSH 设置页的一栏：只读状态 + 「在悬浮窗里」清单（2026-12-06）。
+         * 显示名不翻译：两个语言都用「See Now More」，和插件名一致。
+         */
+        ctx.effect(
+          () => ctx.slots.inject(SETTINGS_SLOT, () => ctx.slots.register({
+            name: SETTINGS_SLOT,
+            id: 'see-now-more',
+            order: 43,
+            label: () => 'See Now More',
+            locale: NS,
+          }, SettingsPage)),
+          'see-now-more: settings section',
         );
         // 主窗当前会话 → Host 的小文件；【关联变更】预填靠它对齐（见 src/focused-session.js）。
         ctx.effect(() => startCurrentSessionReporter(), 'see-now-more: current session reporter');

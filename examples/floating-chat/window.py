@@ -9896,6 +9896,10 @@ class LiveGlass:
         # 细节在 `host_restart.py`；这里只放一个入口，点击后由后台线程跑完整条链路。
         right.append({"kind": "hint", "text": "改完插件：点下面重启 DSH", "h": 24})
         right.append({"kind": "restartbtn", "text": "重启 DSH", "h": 64})
+        # 2026-12-06 指路：状态页在 DSH 设置里，这一行是**唯一的反向入口**（不做按钮：
+        # 桌面端是 Electron，`start http://…` 可能开成浏览器）。改这句要同步
+        # `client.js` 的「在悬浮窗里」清单，`test/settings-refs.test.mjs` 守两边。
+        right.append({"kind": "hint", "text": "状态与依赖：DSH 设置 → See Now More", "h": 24})
         for _r in left:
             _r["col"] = 0
         for _r in right:
