@@ -630,7 +630,7 @@ def perform_restart(
             if restart_cancelled(see):
                 intent.update({"phase": "cancelled", "cancelledAt": now_ms(), "reason": "用户取消"})
                 write_json(see / RESTART_FILE, intent)
-                say("重启 DSH：排队已取消")
+                log("排队已取消（用户点了取消）")
                 return {"ok": False, "phase": "cancelled", "reason": "user-cancelled", "plan": p}
             if not pid_alive(int(app_pid)):
                 intent.update({"phase": "failed", "failedAt": now_ms(), "reason": "DSH 已经不在了（崩溃？）"})
@@ -667,7 +667,7 @@ def perform_restart(
     if restart_cancelled(see):
         intent.update({"phase": "cancelled", "cancelledAt": now_ms(), "reason": "用户取消"})
         write_json(see / RESTART_FILE, intent)
-        say("重启 DSH：排队已取消")
+        log("排队已取消（用户点了取消）")
         return {"ok": False, "phase": "cancelled", "reason": "user-cancelled", "plan": p}
     intent.update({"phase": "killing", "killAt": now_ms()})
     write_json(see / RESTART_FILE, intent)

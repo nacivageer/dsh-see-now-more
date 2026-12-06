@@ -10652,7 +10652,7 @@ class LiveGlass:
                 notify=append_notice, log=_log, speak=lambda: self._say_restart_cue(cue))
             if not res.get("ok"):
                 if res.get("phase") == "cancelled":
-                    append_notice("重启 DSH：已取消排队")
+                    _log("取消：用户取消排队")
                 else:
                     append_notice("重启 DSH 没成：" + str(res.get("reason") or res.get("phase") or "未知原因")
                                   + "（细节见 ~/.dsh/see-now/restart.log）")
