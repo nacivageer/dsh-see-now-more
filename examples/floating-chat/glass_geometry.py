@@ -133,7 +133,9 @@ def shapes_for(w: int, h: int, pad: int = 0, input_extra: int = 0) -> tuple[Box,
     boxes = [(38, y, w - 38, y + bh, 30) for y in ys]
     field_bottom = input_top + INPUT_H + extra
     boxes.append((36, input_top, w - 146, field_bottom, 27))
-    boxes.append((w - 134, field_bottom - INPUT_H, w - 36, field_bottom, 27))
+    # 发送按钮**不跟着长高**：和没展开时同一条水平线（2026-12-06 用户要求：
+    # 展开后麦克风和发送按钮都别动，跟着往下跑会影响操作）
+    boxes.append((w - 134, input_top, w - 36, input_top + INPUT_H, 27))
     return tuple(boxes)
 
 
@@ -277,7 +279,8 @@ class Geometry:
                    slabs=slabs_for(w, h, pad, extra), mask_hard=mask_hard,
                    warp_x=warp_x, warp_y=warp_y,
                    input_extra=extra,
-                   _mic_pos=(MIC_MARGIN[0], h - MIC_MARGIN[1]))
+                   # 麦克风图标也钉在"没展开"的那条底线上：展开时它不该往下挪
+                   _mic_pos=(MIC_MARGIN[0], h - MIC_MARGIN[1] - extra))
         return base.with_shapes(shapes, version=version, plate=False)
 
     def with_shapes(self, shapes: Iterable[Box], version: int | None = None,
