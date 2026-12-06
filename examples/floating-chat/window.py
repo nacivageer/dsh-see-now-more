@@ -10459,6 +10459,20 @@ class LiveGlass:
         做完相位就变了（requested → killing → launched → done），不会重复触发。
         """
         path = cache_dir() / "restart.json"
+        # **上一扇窗在「等空闲」时被关掉**：新窗启动时把它写回 queued，接管这一刀。
+        # 只认 waiting-idle —— 已经进入 requested / killing / launched 的相位不碰：
+        # 那一刀可能已经在动进程，重新执行比卡住更危险。
+        try:
+            import host_restart
+            it0 = json.loads(path.read_text(encoding="utf-8-sig"))
+            if (isinstance(it0, dict) and str(it0.get("phase")) == "waiting-idle"
+                    and not getattr(self, "_restart_running", False)):
+                it0["phase"] = "queued"
+                it0["reclaimedAt"] = int(time.time() * 1000)
+                host_restart.write_json(path, it0)
+                print("[restart] 接手上次 waiting-idle 的排队：改回 queued", flush=True)
+        except Exception:
+            pass
         try:
             print(f"[restart] watch 起（等 queued 请求）：{path}", flush=True)
         except Exception:

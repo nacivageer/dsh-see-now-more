@@ -185,6 +185,8 @@ def main() -> int:
         wsrc = (ROOT / "examples" / "floating-chat" / "window.py").read_text(encoding="utf-8")
         check("接线：窗的排队提示走 restart_queue_notice", "restart_queue_notice(" in wsrc)
         check("接线：旧的笼统文案已经不在", "收到会话里的调度请求" not in wsrc)
+        check("接线：窗启动时接管 waiting-idle（关窗再开不丢排队）",
+              'str(it0.get("phase")) == "waiting-idle"' in wsrc and 'it0["phase"] = "queued"' in wsrc)
 
         # --- 1：正常一轮（+ 窗口活下来 + 环境干净） ---------------------------
         old = start_fake(tmp, "1")
