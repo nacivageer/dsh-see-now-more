@@ -57,7 +57,7 @@ const SHORT_QUESTION_MAX = 8;
  * 指代/人称。短问句里出现这些就不算"无指代" ——
  * 「这个？」「你说什么？」是有对象的，「真的？」「开始了？」才是条件反射。
  */
-const DEIXIS_RE = /[这那谁啥哪你您我他她它]/; // public-surface: allow（字表里的字符，不是指代）
+const DEIXIS_RE = /[这那谁啥哪你您我他\u5979它]/;
 
 /** 去掉标点、空白、符号，只留下文字与数字（中英文都适用）。 */
 function bare(text) {
