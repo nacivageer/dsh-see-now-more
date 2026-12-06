@@ -516,7 +516,7 @@ export function createSessionMirror({
    * - 用户：`user/message` + `source.kind=user`（`.29`）；
    * - 模型正文：`assistant/message` 的 `text` 块（`.31`）。
    *
-   * 约束（任务书「触发、回填与配置」）：
+   * 约束（触发、回填与配置）：
    * - 跳过 `inheritedEventCount` 之前的 fork 继承前缀；
    * - 每类取最近 500 条 / 30 天内，按 seq 顺序写；
    * - 每条写成功才推进游标，失败停在失败那条之前；

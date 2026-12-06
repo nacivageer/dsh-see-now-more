@@ -6,12 +6,12 @@
  * （4× Lanczos、240px 画布、只为把 `4.3%` 读成 `882/20725`），屏幕上的字从来没进过上下文。
  * 于是「静默期漏字」既读不到也报不出。
  *
- * 这个文件只做**纯逻辑**（任务书 P1 第 1 步）：行 → 事件。不抓屏、不 OCR、不读写
+ * 这个文件只做**纯逻辑**（P1 第 1 步）：行 → 事件。不抓屏、不 OCR、不读写
  * `~/.dsh`、不落盘、不 import 任何运行时状态。采集侧往 `observe({t, text, conf})` 喂行，
  * 交付侧问 `between(from, to)` 要行——`from/to` 与 `attachLines` 的取数窗口同一把尺
  * （`src/runner.js:845-861`：上一张图的 `wallTo` → 这一张的 `wallTo`，两头各带 400/800 ms 重叠）。
  *
- * 三条入流规则（任务书 P1 §1）：
+ * 三条入流规则（P1 §1）：
  *   ① 同一行要被认到两次，间隔 ≥ `confirmGapMs`（默认 900 ms，见下）；
  *   ② 两版归一化后的 bigram 相似度 ≥ `sim`（默认 0.85）；
  *   ③ 两版取**更完整**的那版（字数优先，同字数取 conf 高）——**不是**保留较早那版：
@@ -19,7 +19,7 @@
  *
  * 确认税的账（`confirmGapMs` 默认 **900 ms**，2026-11-27 定的**临时值**，最终值等 P1 第 2 步
  * 量到真实字幕的停留时长再定）：1 fps 采样下相邻两帧隔 1000 ms，够 900，所以停 1 秒的字幕能入流；
- * 只闪一帧（不到 1 秒）的仍然进 `unconfirmed`。任务书原文写 1.2 s——那个值在 1 fps 下等于「必须隔
+ * 只闪一帧（不到 1 秒）的仍然进 `unconfirmed`。当时的设计稿写 1.2 s——那个值在 1 fps 下等于「必须隔
  * 两帧」，2 秒以内的字幕一条都认不出（`_scratch/gate-sim.mjs` 的模拟：确认率 0%），所以先降下来。
  * 2 fps 采样时相邻帧只隔 500 ms，仍然要看到第三次才算「认到两次」。
  */
@@ -34,7 +34,7 @@ export const TEXT_DEFAULTS = {
   sampleMs: 1000,       // 采样间隔：t1 = 最后一次看到 + 这个值（1 fps）
   maxLines: 12,         // 每次交付的行数预算
   maxChars: 300,        // 每次交付的字数预算（归一化后的文字字符）
-  keepMs: 15 * 60_000,  // 内存滚动窗（任务书：文字事件**不落盘**）
+  keepMs: 15 * 60_000,  // 内存滚动窗（文字事件**不落盘**）
   maxEvents: 500,
 };
 
@@ -181,8 +181,8 @@ export function unreadSince(lines, seq = 0) {
 /**
  * 建一个闸门。所有参数可覆盖，默认值见 `TEXT_DEFAULTS`。
  *
- * 状态全在闭包里（内存滚动窗，不落盘）；`stats()` 返回的六个键就是任务书要的
- * `meta.textStats` 形状：`{ lines, blocked, unconfirmed, deduped, dropped, seq }`。
+ * 状态全在闭包里（内存滚动窗，不落盘）；`stats()` 返回的六个键就是 `meta.textStats` 的
+ * 形状：`{ lines, blocked, unconfirmed, deduped, dropped, seq }`。
  */
 export function createTextGate(options = {}) {
   const o = { ...TEXT_DEFAULTS, ...options };

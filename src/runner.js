@@ -247,7 +247,7 @@ export function createRunner({
    *
    * `{enabled, band, fps, scale, lang, minChars, …}`，null = 用默认（开）。
    * 条带只按**整屏**算：`region` 模式下 width/height 是单格尺寸，那套坐标不是屏幕比例，
-   * 与其猜一个错的条带，不如不出字（任务书边界：条带只支持主屏）。
+   * 与其猜一个错的条带，不如不出字（边界：条带只支持主屏）。
    */
   text = null,
   /**

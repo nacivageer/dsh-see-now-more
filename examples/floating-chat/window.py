@@ -9789,7 +9789,7 @@ class LiveGlass:
         win.overrideredirect(True)
         # 圆角是**抠出来**的，不是画出来的：窗口底色和 Canvas 底色都用 KEY，面板外的 KEY
         # 像素透明（像主窗 / 回顾窗那样）。不抠的话，卡片压在别的窗口上时四角是两块黑方块
-        # —— 2026-11-30 格报的「丢失圆角」。KEY 是 #010203，和按钮的 #000000 不冲突。
+        # —— 2026-11-30 用户报的「丢失圆角」。KEY 是 #010203，和按钮的 #000000 不冲突。
         win.configure(bg=KEY)
         try:
             win.attributes("-transparentcolor", KEY)
@@ -9802,7 +9802,7 @@ class LiveGlass:
         c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0, width=10, height=10)
         c.pack()
         # `pos`：拖动后的卡片左上角。**必须跨重画记着** —— 改选项 / 展开菜单都会重画，
-        # 以前每画一次就按主窗位置重算，用户拖走了也照样弹回去（2026-11-27 格报的）。
+        # 以前每画一次就按主窗位置重算，用户拖走了也照样弹回去（2026-11-27 用户报的）。
         # 2026-11-27 再补一步：**跨打开**也记着 —— 存的是 `settingsCardOffset`（相对悬浮窗
         # 左上角的偏移，不是屏幕绝对坐标：窗挪了卡跟着走），松手时写、这里读回来。
         self._settings = {"win": win, "canvas": c, "cw": 0, "ch": 0, "head": 68,
@@ -11785,7 +11785,7 @@ class LiveGlass:
     def _viewer_min(self) -> None:
         """收起 / 还原：收起后只留一条顶栏，**拖它挪位置、点 ▾ 展开**。
 
-        不再「点条上任意处还原」——2026-11-30 格报：想挪它，结果点哪儿都展开。
+        不再「点条上任意处还原」——2026-11-30 用户报：想挪它，结果点哪儿都展开。
         Win32 的 `ShowWindow(SW_MINIMIZE)` 对 overrideredirect 窗是假的 ——
         会缩成一条意义不明的标题条、也没有任务栏入口能还原（2026-11-06 实报）。
         """
@@ -12025,7 +12025,7 @@ class LiveGlass:
                     self._viewer_zoom(1.0)
                 return
         if v.get("mini"):
-            # 收起条：按住拖它挪位置；展开靠右边的 ▾（原来点哪都展开，2026-11-30 格报）
+            # 收起条：按住拖它挪位置；展开靠右边的 ▾（原来点哪都展开，2026-11-30 用户报）
             v["drag"] = {"mode": "move", "sx": e.x_root, "sy": e.y_root,
                          "wx": v["win"].winfo_x(), "wy": v["win"].winfo_y()}
             return
@@ -12240,7 +12240,7 @@ class LiveGlass:
         self._close_viewer()
         self._close_settings()
         if self._pad:
-            # 「关联变更」输入行开着时，✕ 仍然是**关整窗**（2026-11-30 格报：原来只收了输入行）。
+            # 「关联变更」输入行开着时，✕ 仍然是**关整窗**（2026-11-30 用户报：原来只收了输入行）。
             # 这里只把它的高度收回去，别让 _save_geometry 把加高后的窗高记下来。
             self._hide_bind_bar(save=False)
         try:

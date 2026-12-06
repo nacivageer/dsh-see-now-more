@@ -350,7 +350,7 @@ export function sidecarSizeOf(config, width, height) {
 /**
  * `status` 里那一行（纯函数：只吃 `text-stream.js` 的 `status()` 返回值）。
  *
- * 为什么把四个数写出来：任务书第 2 步的验收就是这四个数（入流 / 挡下 / 未确认 / 判重）。
+ * 为什么把四个数写出来：验收就是这四个数（入流 / 挡下 / 未确认 / 判重）。
  * "字怎么没进来"时，第一眼看的是「有没有送帧」和「OCR 可用不可用」——两者的修法完全不同。
  */
 export function textStatusLine(t) {

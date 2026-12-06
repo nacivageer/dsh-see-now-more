@@ -123,7 +123,7 @@ export function drawGlyphs(buf, width, height, text, x, y, scale, color) {
 /**
  * 编号的字号（点阵整数倍）。
  *
- * 交接文档的盲测结论：**scale 3 是可靠下限**，scale 2 会把 86 读成 88
+ * 盲测结论：**scale 3 是可靠下限**，scale 2 会把 86 读成 88
  * （内置 5×7 点阵里 6 和 8 只差两个像素）。所以画布 800 宽也保底 3。
  * 上限 5 —— 再大就在小格上喧宾夺主。
  */

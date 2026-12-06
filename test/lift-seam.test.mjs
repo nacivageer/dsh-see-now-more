@@ -4,7 +4,7 @@
  * 抽成模块的意义是「能脱离 DSH / ffmpeg / python / 窗口运行」，那就不能靠自觉：
  * 一旦有人从 `lift/index.js` 里 import 回 `loop.js` 或 `runner.js`，测试会在这一条上红。
  *
- * 边界（任务书第 4 步）：
+ * 边界（模块化第 4 步）：
  *   - 不从 `../loop.js` / `../index.js` / `../runner.js` / `../window.js` / `../client.js` import；
  *   - 不 import `node:child_process`（模块不起进程）；
  *   - 不直接读 `DSH_HOME`（落盘/配置归 runner 与 lift-log，模块只收端口）。

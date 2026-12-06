@@ -26,7 +26,7 @@ import { gridRects } from './layout.js';
 import { rectFromRegion } from './text-band.js';
 
 /**
- * 字幕框在帧内至少要有这么高（像素）：低于它字读不出，宁可退回默认带（任务书「待定 2」）。
+ * 字幕框在帧内至少要有这么高（像素）：低于它字读不出，宁可退回默认带。
  * 4K 屏 + ultra 帧（1596 宽）下，一条正常字幕行约 40–60px，16 是"只剩半行"的下限。
  */
 const BAND_REGION_MIN_H = 16;

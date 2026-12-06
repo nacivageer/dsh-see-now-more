@@ -168,11 +168,11 @@ def main() -> int:
         check_copy_sync()
 
         # --- 0.1：排队提示文案（纯函数，不动进程、不碰 DSH）----------------------
-        same = hr.restart_queue_notice("session-1c2d9e54-aaaa", "session-1c2d9e54-aaaa", "交接文收尾")
+        same = hr.restart_queue_notice("session-1c2d9e54-aaaa", "session-1c2d9e54-aaaa", "记录收尾")
         other = hr.restart_queue_notice("session-c8c2d4e7-bbbb", "session-1c2d9e54-aaaa", "预设播报")
         none = hr.restart_queue_notice("", "session-1c2d9e54-aaaa")
         check("排队提示：本会话标出标题与会话号",
-              "本会话" in same and "1c2d9e54" in same and "交接文收尾" in same, same)
+              "本会话" in same and "1c2d9e54" in same and "记录收尾" in same, same)
         check("排队提示：声明回执带「继续刚才没做完的事」",
               "继续刚才没做完的事" in same and "继续刚才没做完的事" in other)
         check("排队提示：别的会话标成「不是本会话」，不冒充本会话",
