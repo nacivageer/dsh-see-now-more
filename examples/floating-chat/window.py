@@ -1259,6 +1259,8 @@ class LiveGlass:
             # 配 DSH_SEE_INPUT_TEXT 可以灌一段测试文字，验折行 / 光标落点。
             def _dbg_focus_input():
                 self._focus_input()
+                # FocusIn 是异步事件：这里先同步展开一次，后面的灌字 / ↑↓ 才对得上几何
+                self._set_input_expanded(True)
                 txt = os.environ.get("DSH_SEE_INPUT_TEXT")
                 if txt:
                     try:
@@ -1267,6 +1269,11 @@ class LiveGlass:
                     except Exception:
                         pass
                     self._render_input()
+                # 再按几下 ↑/↓（"up,down" 这种），验折行后的上下移动
+                keys = os.environ.get("DSH_SEE_INPUT_KEY")
+                if keys:
+                    for k in str(keys).split(","):
+                        self._input_updown(-1 if k.strip().lower() == "up" else 1)
             self.root.after(1600, _dbg_focus_input)
         if os.environ.get("DSH_SEE_DELETE_OPEN") == "1":
             # 调试入口：直接弹「删除这组会话记录」确认卡 —— 验收排版用
@@ -2803,6 +2810,45 @@ class LiveGlass:
                 return "break"
         self._focus_input(e)
 
+    def _input_updown(self, delta):
+        """↑/↓ 在**折行后的可见行**之间走（展开态）。
+
+        单行 Entry 的默认 ↑/↓ 是"跳到开头/结尾"，可展开以后用户看到的是多行 ——
+        按一下就该上下走一行、列尽量不动（和原生多行输入框一致）。
+
+        返回 "break" 吃掉默认绑定；不在展开态就返回 None，走原来的行为。
+        """
+        st = getattr(self, "_input_wrap_state", None)
+        if not st or not getattr(self._geo, "input_extra", 0) or self._entry is None:
+            return None
+        lines = st["lines"]
+        try:
+            ins = int(self._entry.index("insert"))
+        except Exception:
+            return None
+        acc, line_i, col = 0, 0, 0
+        for i, ln in enumerate(lines):
+            if ins <= acc + len(ln):
+                line_i, col = i, ins - acc
+                break
+            acc += len(ln)
+        target = max(0, min(len(lines) - 1, line_i + delta))
+        if target == line_i:
+            return "break"
+        before = sum(len(l2) for l2 in lines[:target])
+        idx = before + min(col, len(lines[target]))
+        if TRACE:
+            print(f"[trace] input updown d={delta} ins={ins} line={line_i} col={col} "
+                  f"-> ins={idx} line={target}", flush=True)
+        try:
+            self._entry.icursor(idx)
+        except Exception:
+            return "break"
+        self._sel_anchor = None
+        self._sel = None
+        self._render_input()
+        return "break"
+
     def _input_select_to(self, x, y=None):
         anchor = getattr(self, "_sel_anchor", None)
         if anchor is None:
@@ -3815,6 +3861,9 @@ class LiveGlass:
         # 补一条 root 级绑定，让移动过程也能实时重画（第 83 条）。
         self.root.bind("<KeyPress>", self._on_root_key, add="+")
         self._entry.bind("<Return>", self._send)
+        # ↑/↓：展开态在折行的可见行之间走（单行时返回 None，走默认）
+        self._entry.bind("<Up>", lambda _e: self._input_updown(-1))
+        self._entry.bind("<Down>", lambda _e: self._input_updown(1))
         # 光标在正文开头时，退格 / Delete 先删引用（不让它删掉正文第一个字）
         self._entry.bind("<BackSpace>", self._input_backspace)
         self._entry.bind("<Delete>", self._input_delete)
