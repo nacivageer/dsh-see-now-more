@@ -796,15 +796,20 @@ def test_bind_row(tmp):
 
 
 def test_bind_focus_caret(tmp):
-    """聚焦时占位让位给光标 —— 那颗「迷之白点」（2026-12-06 实报）。
+    """输入框的「点中」状态：占位让位给光标、边框变白（2026-12-06）。
 
-    占位文案和 2px 光标都从输入框左边 +18 起画；两样都画的话光标正好压在第一个字上，
-    放大看就是一颗白点。主输入框早就是「聚焦不画占位、只画光标」，这里跟它对齐。
+    三件一起守：
+      1. 占位文案和 2px 光标都从 +18 起画，两样都画 = 光标压字，放大看是一颗白点；
+      2. **只有点到输入框才算聚焦** —— 卡片窗口被聚焦不算（active 是显式标记）；
+      3. 聚焦时边框从暗色 #3a4759 变白，失焦回到暗色。
     """
     root, c, w, st, _calls = paint(tmp, None)
     try:
-        assert c.find_withtag('settbindph'), '未聚焦时应该有占位文案'
-        assert not c.find_withtag('settbindcaret'), '未聚焦时不该有光标'
+        box = c.find_withtag('settbindbox')
+        assert box, '找不到输入框的边框'
+        assert c.itemcget(box[0], 'outline').lower() == '#3a4759', '未点中时边框应该是暗色'
+        assert c.find_withtag('settbindph'), '未点中时应该有占位文案'
+        assert not c.find_withtag('settbindcaret'), '未点中时不该有光标'
 
         class FakeEntry:
             def focus_force(self):
@@ -822,11 +827,24 @@ def test_bind_focus_caret(tmp):
         fe = FakeEntry()
         from window import LiveGlass       # paint() 里才把 examples/floating-chat 加进 sys.path
         w._settings_bind_entry = fe
-        st['win'].focus_get = lambda: fe      # 让"已聚焦"成立
         w._settings_caret_on = True
+        # 只是"窗口有焦点"什么都不该发生（2026-12-06 格定）
+        st['win'].focus_get = lambda: fe
+        LiveGlass._settings_bind_render(w)
+        assert not c.find_withtag('settbindcaret'), '卡片被聚焦 ≠ 输入框被点中，不该出光标'
+        # 真的点进去
         LiveGlass._settings_bind_focus(w)
-        assert not c.find_withtag('settbindph'), '聚焦后占位必须撤掉（否则光标压字成白点）'
-        assert c.find_withtag('settbindcaret'), '聚焦后应该画出光标'
+        assert c.find_withtag('settbindbox'), '重画后边框丢了'
+        assert c.itemcget(c.find_withtag('settbindbox')[0], 'outline').lower() == '#ffffff', \
+            '点中后边框应该变白'
+        assert not c.find_withtag('settbindph'), '点中后占位必须撤掉（否则光标压字成白点）'
+        assert c.find_withtag('settbindcaret'), '点中后应该画出光标'
+        # 点别处 / 失焦
+        LiveGlass._settings_bind_blur(w)
+        assert not c.find_withtag('settbindcaret'), '失焦后光标应该停'
+        assert c.find_withtag('settbindph'), '失焦后占位应该回来'
+        assert c.itemcget(c.find_withtag('settbindbox')[0], 'outline').lower() == '#3a4759', \
+            '失焦后边框应该回到暗色'
     finally:
         root.destroy()
 

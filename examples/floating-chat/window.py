@@ -1120,6 +1120,8 @@ class LiveGlass:
         self._entry_item = None
         # 关联变更（2026-12-06 搬进设置卡）：卡片里的 Entry + 那一行的命中矩形
         self._settings_bind_entry = None
+        # 输入框"被点中"了没有：只有它能让边框变白 / 光标闪（2026-12-06 口径）
+        self._settings_bind_active = False
         self._bind_err = ""
         # 标题栏那颗【本插件设置】的命中矩形（原来这里是「关联变更」那颗 + 输入行的几个 rect）
         self._bind_btn_rect = None
@@ -9567,6 +9569,7 @@ class LiveGlass:
                           "pos": None, "off": self._settings_offset_saved(),
                           "rows": [], "hits": [], "mode": None, "drag": None,
                           "bind_rect_abs": None}
+        self._settings_bind_active = False   # 新开一张卡：输入框未点中（边框暗、无光标）
         # **只绑 canvas**：canvas 与 Toplevel 同绑 <Button-1> 会一次点击跑两遍，
         # 一格跳两档（2026-11-19 实报）。拖动另绑 Motion。
         c.bind("<Button-1>", self._settings_click)
@@ -9585,8 +9588,8 @@ class LiveGlass:
             win.after(self.SETTINGS_CARET_MS, lambda: self._settings_caret_tick(self._settings_gen))
         except Exception:
             pass
-        # 调试入口（和 DSH_SEE_SETTINGS_OPEN 配套）：开卡即聚焦输入框，
-        # 用来验"光标画在哪儿"—— 注入的鼠标点不进来，只能这样。
+        # 调试入口（和 DSH_SEE_SETTINGS_OPEN 配套）：开卡即"点中"输入框，
+        # 用来验光标和白色边框 —— 注入的鼠标点不进来，只能这样。
         if os.environ.get("DSH_SEE_SETTINGS_FOCUS") == "1":
             self._settings_bind_focus()
 
@@ -9798,7 +9801,10 @@ class LiveGlass:
                 r["input"], r["ok"] = inp, ok
                 st["bind_rect_abs"] = (x0 + inp[0], inp[1], x0 + inp[2], inp[3])
                 c.create_polygon(self._rounded_points(inp[0], iy0, inp[2], iy1, 23, 12),
-                                 fill="#060708", outline="#3a4759", smooth=True)
+                                 fill="#060708",
+                                 outline=("#ffffff" if getattr(self, "_settings_bind_active", False)
+                                          else "#3a4759"),
+                                 smooth=True, tags=("settbindbox",))
                 c.create_polygon(self._rounded_points(ok[0], iy0, ok[2], iy1, 23, 12),
                                  fill="#000000", outline="#ffffff", smooth=True)
                 c.create_text((ok[0] + ok[2]) // 2, (iy0 + iy1) // 2, text="确定变更",
@@ -10012,6 +10018,17 @@ class LiveGlass:
                   flush=True)
         if not st:
             return
+        # 2026-12-06 口径：**只有真点到输入框才算聚焦**。点卡片别处 = 输入框失活
+        # （边框回暗、光标停、占位回来）。放在最前面：拖标题、点选项都算"别处"。
+        if getattr(self, "_settings_bind_active", False):
+            _on_input = False
+            for _hx0, _hx1, _hy0, _hy1, _r in st["hits"]:
+                if _r.get("kind") == "bindrow":
+                    _ix0, _iy0, _ix1, _iy1 = _r.get("input") or (0, 0, 0, 0)
+                    _on_input = (_hx0 + _ix0 <= e.x <= _hx0 + _ix1 and _iy0 <= e.y <= _iy1)
+                    break
+            if not _on_input:
+                self._settings_bind_blur()
         if e.y < st["head"]:
             if e.x >= st["cw"] - 64:
                 self._close_settings()
@@ -10633,6 +10650,7 @@ class LiveGlass:
         except Exception:
             pass
         self._settings_bind_entry = None
+        self._settings_bind_active = False
         self._bind_err = ""
         # 标题栏那颗【本插件设置】的高亮跟着关（2026-12-06 起高亮在标题栏，不在输入行）
         try:
@@ -10667,10 +10685,9 @@ class LiveGlass:
                      font=self.fonts.spec(11), insertwidth=0, highlightthickness=0)
         # KeyRelease 重画整张卡：输入框里的字是画在 Canvas 上的，不重画就看不到自己打的字
         e.bind("<KeyRelease>", lambda _ev: self._settings_bind_render())
-        # 焦点进出：进 → 撤占位 + 画光标（轻操作，不重画整张卡，免得 FocusIn 里再触发焦点事件）；
-        # 出 → 整张重画一次（占位回来、光标消失）。重画不会反过来改变焦点。
-        e.bind("<FocusIn>", lambda _ev: self._settings_bind_focus())
-        e.bind("<FocusOut>", lambda _ev: self._settings_bind_render())
+        # **不绑 FocusIn**：卡片被聚焦不等于输入框被点（2026-12-06 口径）。
+        # 只有点进输入框（`_settings_bind_focus`）才置 active；FocusOut 负责收回。
+        e.bind("<FocusOut>", lambda _ev: self._settings_bind_blur())
         e.bind("<Return>", self._confirm_bind)
         e.bind("<Escape>", lambda _ev: self._close_settings())
         self._settings_bind_entry = e
@@ -10721,17 +10738,13 @@ class LiveGlass:
         cy = (y0 + y1) // 2
         # 聚焦且为空：**只画光标，不画占位** —— 和主输入框同一条规矩。
         # 两样都画的话，2px 的光标正好压在「输」字上，看起来就是一颗迷之白点（2026-12-06 实报）。
-        focused = False
-        try:
-            st_win = st.get("win")
-            focused = st_win is not None and st_win.focus_get() is getattr(self, "_settings_bind_entry", None)
-        except Exception:
-            focused = False
+        # 「聚焦」看显式的 active 标记（只有真点到输入框才置位，见 `_settings_bind_focus`）。
+        active = bool(getattr(self, "_settings_bind_active", False))
         if err:
             c.create_text(x0 + 18, cy, text=self._fit_text(font, err, room),
                           anchor="w", fill="#ff9b9b", font=font)
         elif not text:
-            if not focused:
+            if not active:
                 ph = "输入会话 Session ID（长短都行）"
                 c.create_text(x0 + 18, cy, text=self._fit_text(font, ph, room),
                               anchor="w", fill="#8e9db2", font=font,
@@ -10746,7 +10759,12 @@ class LiveGlass:
     SETTINGS_CARET_MS = 520
 
     def _settings_bind_caret(self, c, rect) -> None:
-        """聚焦时在插入点画光标。`rect` 用**画这张卡时的坐标系**（列坐标，由 pending 平移）。"""
+        """在插入点画光标。`rect` 用**画这张卡时的坐标系**（列坐标，由 pending 平移）。
+
+        2026-12-06 口径：**只有鼠标真点到输入框才算聚焦** —— 光标的开关看
+        `_settings_bind_active`，不看窗口焦点。否则卡片一被聚焦（拖一下、点别处）
+        光标就在那儿闪，像是输入框抢着要人打字。
+        """
         try:
             c.delete("settbindcaret")
         except Exception:
@@ -10755,13 +10773,9 @@ class LiveGlass:
             return
         e = getattr(self, "_settings_bind_entry", None)
         st = getattr(self, "_settings", None)
-        if e is None or not st:
+        if e is None or not st or not getattr(self, "_settings_bind_active", False):
             return
-        try:
-            focused = st["win"].focus_get() is e
-        except Exception:
-            focused = False
-        if not focused or not getattr(self, "_settings_caret_on", True):
+        if not getattr(self, "_settings_caret_on", True):
             return
         try:
             text = e.get()
@@ -10797,11 +10811,14 @@ class LiveGlass:
             pass
 
     def _settings_bind_focus(self) -> None:
-        """点输入框：聚焦 + 占位立刻撤掉 + 光标画出来（不等下一拍闪烁）。
+        """**鼠标真点到输入框**才算聚焦：边框变白 + 光标开始闪 + 占位让位。
 
-        **占位必须撤掉**：2px 的光标和占位文案都从 x0+18 起画，不撤的话光标正好压在
-        「输」字上，看起来是一颗迷之白点（2026-12-06 实报）。主输入框也是这么分的：
-        聚焦时不画占位、只画光标。
+        2026-12-06 口径：不能"卡片被聚焦就算输入框聚焦" —— 拖一下卡片、点一下标题，
+        光标就跟着闪，像在催人打字。所以这里立一个显式的 active 标记，只有点击
+        （和 FocusOut）能改它，窗口焦点不管用。
+
+        占位也必须撤：2px 光标和占位文案都从 x0+18 起画，不撤的话光标压在「输」字上
+        就是一颗白点（2026-12-06 实报）。
         """
         e = getattr(self, "_settings_bind_entry", None)
         try:
@@ -10809,18 +10826,17 @@ class LiveGlass:
             e.icursor("end")
         except Exception:
             return
+        self._settings_bind_active = True
         self._settings_caret_on = True
-        st = getattr(self, "_settings", None)
-        if not st:
+        # 整张重画：边框换白、占位撤掉、光标按 active 画出来
+        self._settings_bind_render()
+
+    def _settings_bind_blur(self) -> None:
+        """失焦（点别处 / 切到别的窗口）：边框回暗色、光标停、占位回来。"""
+        if not getattr(self, "_settings_bind_active", False):
             return
-        try:
-            st["canvas"].delete("settbindph")
-        except Exception:
-            pass
-        try:
-            self._settings_bind_caret(st["canvas"], st.get("bind_rect_abs"))
-        except Exception:
-            pass
+        self._settings_bind_active = False
+        self._settings_bind_render()
 
     def _settings_bind_render(self) -> None:
         """重画卡片（输入框文字 / 错误提示都在 paint 里画）。"""
