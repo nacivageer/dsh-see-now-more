@@ -13,7 +13,8 @@
 
 顶置位的期望值跟着 `~/.dsh/see-now.json` 的 `keepOnTop` 走：开着（默认）窗口必须在
 topmost 带里，关着就不能在（设置页「保持置顶」）。关着时被别的窗口压住是正常的，
-所以「遮挡」那条从 WARN 降成 PASS、命中测试降成 WARN。
+所以「遮挡」那条从 WARN 降成 PASS、命中测试降成 WARN。`parity` 折叠条另核一条
+`parity-pair`：垫板必须和内容窗同一顶置带、紧贴在它后面（跳过不可见的输入法窗）。
 
 **主窗靠属主认，不靠面积、也不靠标题**（2026-11-27）：弹窗都是 owned window
 （`GW_OWNER` = 主窗），于是「没有属主的 Tk 顶层窗」就是主窗。两个反例都实测到了 ——
@@ -398,6 +399,11 @@ def run(argv):
                     'style=0x%08X caption=%d thick=%d popup=%d'
                     % (st, bool(st & WS_CAPTION), bool(st & WS_THICKFRAME), bool(st & WS_POPUP))))
 
+    # 两窗折叠条（parity）的垫板：同进程、可见（收起态才显示）。下面两条都用它。
+    panels = [d for d in (describe(h) for h in enum_windows())
+              if (d['cls'] or '').startswith('DshSeeCollapsedPanel_')
+              and d['pid'] == target_pid]
+
     # 3. 整窗不穿透：聊天窗要是被 WS_EX_TRANSPARENT 焊住，输入框就点不着了。
     #    采五个点：被别的 topmost 窗压住一角时不至于假失败；任一点命中就算路由正常。
     x0, y0, w0, h0 = target['rect']
@@ -408,7 +414,9 @@ def run(argv):
     for px, py in pts:
         hh = u32.WindowFromPoint(POINT(px, py))
         hits.append((int(hh or 0), int(u32.GetAncestor(hh, GA_ROOT) or 0)))
-    self_hits = [h for h in hits if h[1] == target['hwnd']]
+    # 两窗折叠态：垫板本来就会接住玻璃区的点（KEY 像素穿透到它），算自家人。
+    pair_roots = {target['hwnd']} | {d['hwnd'] for d in panels}
+    self_hits = [h for h in hits if h[1] in pair_roots]
     transparent = bool(target['ex'] & WS_EX_TRANSPARENT)
     if transparent:
         verdict = 'FAIL'
@@ -427,6 +435,36 @@ def run(argv):
         detail = ('no sampled point hits it, first=0x%X root=0x%X'
                   % (hits[0][0], hits[0][1]))
     results.append(('not-click-through', verdict, detail))
+
+    # 3b. 两窗折叠条（parity）：垫板和 Tk 内容窗必须在同一顶置带、紧贴在它后面。
+    #     两扇独立顶层窗，Tk 被激活 / lift 时不会带着垫板走 —— 2026-12-07 实报
+    #     「文字在 DSH 上面、垫板在下面」。这里只读 z 序，不发输入。
+    if not panels:
+        results.append(('parity-pair', 'PASS',
+                        'no visible collapsed panel (expanded or windowRender=tk)'))
+    else:
+        pan = panels[0]
+        same_band = bool(pan['ex'] & WS_EX_TOPMOST) == keep_top
+        # 从内容窗往下走：跳过不可见的输入法窗（MSCTFIME UI / IME，实测夹在
+        # 两窗之间且被垫板拥有），碰到垫板 = 贴住；碰到任何可见窗 = 中间隔着东西。
+        h = u32.GetWindow(target['hwnd'], 2)
+        paired = False
+        for _ in range(64):
+            hh = int(h or 0)
+            if not hh:
+                break
+            if hh == pan['hwnd']:
+                paired = True
+                break
+            if u32.IsWindowVisible(hh):
+                break
+            h = u32.GetWindow(hh, 2)
+        ok = same_band and paired
+        results.append(('parity-pair', 'PASS' if ok else 'FAIL',
+                        'panel=0x%X topmost=%s/%s paired=%s'
+                        % (pan['hwnd'],
+                           'in' if pan['ex'] & WS_EX_TOPMOST else 'out',
+                           'in' if keep_top else 'out', paired)))
 
     # 4. 弹窗的 topmost 位要跟 keepOnTop 一致：开着 = 在内（弹窗被主窗盖住是踩过的坑），
     #    关掉 = 也在外（`.44` 起弹窗跟随开关；2026-11-27 修「已开弹窗跟着翻面」之后，

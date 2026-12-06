@@ -167,6 +167,9 @@ def _material(w: int, h: int) -> Image.Image:
 class CollapsedStrip:
     # 子类可加扩展样式（`CollapsedPanel` 用它加 WS_EX_NOACTIVATE：点垫板不抢焦点）
     EXTRA_EX_STYLE = 0
+    # 显示时用哪个 ShowWindow：默认 SW_SHOW；可激活的垫板要用 SW_SHOWNOACTIVATE，
+    # 否则「折叠」这一下本身就会把前台抢走。
+    SHOW_CMD = SW_SHOW
     CLASS_PREFIX = "DshSeeCollapsedStrip"
 
     def __init__(self, events, width: int = 590, height: int = 78,
@@ -297,7 +300,7 @@ class CollapsedStrip:
             if kind == "show" and self._hwnd:
                 self._set_topmost()
                 self._render((cmd[1], cmd[2]))
-                user32.ShowWindow(self._hwnd, SW_SHOW)
+                user32.ShowWindow(self._hwnd, self.SHOW_CMD)
             else:
                 rc = wintypes.RECT()
                 user32.GetWindowRect(self._hwnd, ctypes.byref(rc))

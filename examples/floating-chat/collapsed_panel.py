@@ -16,6 +16,7 @@ KEY（`-transparentcolor`），抠掉的地方正好露出垫板。
   `SWP_ASYNCWINDOWPOS` 跟上（不抢焦点、不阻塞 Tk 主线程）。
 """
 import ctypes
+import time
 from ctypes import wintypes
 
 from PIL import Image, ImageDraw
@@ -26,9 +27,20 @@ user32 = core.user32
 
 SWP_NOZORDER = 0x0004
 SWP_ASYNCWINDOWPOS = 0x4000
+SWP_FRAMECHANGED = 0x0020
+SW_SHOWNOACTIVATE = 4
 WS_EX_NOACTIVATE = 0x08000000
+WS_EX_TOPMOST = 0x00000008
 WM_MOUSEACTIVATE = 0x0021
+MA_ACTIVATE = 1
 MA_NOACTIVATE = 3
+GWL_EXSTYLE = -20
+GW_HWNDNEXT = 2
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+# 垫板每 ~120ms 自查一次是否还紧贴在 Tk 内容窗后面；30ms 的 WM_TIMER 已经在了，
+# 没必要每拍都问一次 z 序。
+ZCHECK_SEC = 0.12
 
 PANEL_ALPHA = 210           # 垫板不透明度：原型实测 210 时文字仍清晰、桌面还能透
 SLAB_RADIUS = 22
@@ -51,6 +63,19 @@ user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.GetCursorPos.restype = wintypes.BOOL
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = ctypes.c_long
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+user32.SetWindowLongW.restype = ctypes.c_long
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetWindow.restype = wintypes.HWND
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
 
 
 def panel_image(width: int, height: int, slab, bubble=None,
@@ -94,6 +119,7 @@ class CollapsedPanel(core.CollapsedStrip):
     另加 `move_to` / `behind` 给 Tk 跟随用。"""
 
     EXTRA_EX_STYLE = WS_EX_NOACTIVATE
+    SHOW_CMD = SW_SHOWNOACTIVATE
     CLASS_PREFIX = "DshSeeCollapsedPanel"
 
     def __init__(self, events, tk_hwnd=0, width: int = 590, height: int = 78,
@@ -101,11 +127,15 @@ class CollapsedPanel(core.CollapsedStrip):
         self.tk_hwnd = int(tk_hwnd or 0)
         self._cache = {}
         self._drag = None
+        self._zcheck_at = 0.0
         super().__init__(events, width=width, height=height,
                          alpha=alpha, topmost=True)
 
     def _apply(self, cmd) -> None:
-        # `ShowWindow(SW_SHOW)` 会把 topmost 窗顶到同带最前 —— 垫板必须压回 Tk 下面，
+        if cmd[0] == "raise":
+            self._raise_pair()
+            return
+        # 显示那一下会把 topmost 窗顶到同带最前 —— 垫板必须压回 Tk 下面，
         # 否则它盖在文字上，字就变成半透明的灰字。
         super()._apply(cmd)
         if cmd[0] == "show":
@@ -135,10 +165,132 @@ class CollapsedPanel(core.CollapsedStrip):
         if not self._hwnd:
             return
         after = (wintypes.HWND(self.tk_hwnd) if self.tk_hwnd
-                 else wintypes.HWND(-1))
+                 else wintypes.HWND(HWND_TOPMOST))
         user32.SetWindowPos(self._hwnd, after, 0, 0, 0, 0,
                             core.SWP_NOMOVE | core.SWP_NOSIZE
                             | core.SWP_NOACTIVATE)
+        self._apply_activation_style()
+
+    def _tk_topmost(self) -> bool:
+        try:
+            return bool(user32.GetWindowLongW(self.tk_hwnd, GWL_EXSTYLE)
+                        & WS_EX_TOPMOST)
+        except Exception:
+            return False
+
+    def _apply_activation_style(self) -> None:
+        """保持置顶关着时，垫板要能像普通窗口一样被点活；开着时继续不抢焦点。
+
+        这不能靠 `SetForegroundWindow(tk)` 硬抢：实测从 NOACTIVATE 的垫板线程
+        调它，前台并不一定让出来（2026-12-07 隔离实测）。让**这扇被点的窗**
+        自己可激活最稳：激活后进程就是前台，再 `SetForegroundWindow(tk)` 把
+        焦点交给内容窗；点别的窗口时也就成了正常的一次激活。
+        """
+        if not self._hwnd:
+            return
+        try:
+            want_noact = self._tk_topmost()
+            ex = int(user32.GetWindowLongW(self._hwnd, GWL_EXSTYLE))
+            has = bool(ex & WS_EX_NOACTIVATE)
+            if has == want_noact:
+                return
+            new_ex = ((ex | WS_EX_NOACTIVATE) if want_noact
+                      else (ex & ~WS_EX_NOACTIVATE))
+            user32.SetWindowLongW(self._hwnd, GWL_EXSTYLE, new_ex)
+            user32.SetWindowPos(self._hwnd, None, 0, 0, 0, 0,
+                                core.SWP_NOMOVE | core.SWP_NOSIZE
+                                | SWP_NOZORDER | core.SWP_NOACTIVATE
+                                | SWP_FRAMECHANGED)
+        except Exception:
+            pass
+
+    def _pin_behind(self) -> None:
+        """自查：垫板还在 Tk 内容窗正后方吗？不在就插回去。
+
+        两扇顶层窗没有属主关系，z 序各走各的：Tk 被激活、`lift()`、`ShowWindow`
+        都只动它自己。不自查的话会出现「文字和按钮在 DSH 上面、垫板还在下面」，
+        要等下一次 show / 拖动结束才合上。
+
+        **不能直接比 `GetWindow(tk, GW_HWNDNEXT)`**：输入法会给窗挂一串透明的
+        `MSCTFIME UI` / `IME` 顶层窗（本机实测就夹在 Tk 和垫板之间，且被垫板
+        拥有）。所以从 Tk 往下走，跳过**不可见**的窗，碰到垫板就算贴住了；
+        碰到任何可见的窗（别的应用、或自己家的弹窗）就说明中间隔了东西，插回去。
+        """
+        if not (self._hwnd and self.tk_hwnd) or not self._shown:
+            return
+        try:
+            if not user32.IsWindow(self.tk_hwnd):
+                return
+            if not user32.IsWindowVisible(self.tk_hwnd):
+                return
+            if not user32.IsWindowVisible(self._hwnd):
+                return
+            h = user32.GetWindow(self.tk_hwnd, GW_HWNDNEXT)
+            n = 0
+            while h and n < 64:
+                if int(h) == int(self._hwnd):
+                    return
+                if user32.IsWindowVisible(h):
+                    break
+                h = user32.GetWindow(h, GW_HWNDNEXT)
+                n += 1
+            user32.SetWindowPos(self._hwnd, wintypes.HWND(self.tk_hwnd),
+                                0, 0, 0, 0,
+                                core.SWP_NOMOVE | core.SWP_NOSIZE
+                                | core.SWP_NOACTIVATE)
+        except Exception:
+            pass
+
+    def _raise_pair(self) -> None:
+        """点折叠条时把它叫到普通窗口最前，垫板紧跟其后。
+
+        **必须让内容窗真的拿到前台**：只做非激活的翻顶
+        （`HWND_TOPMOST` → `HWND_NOTOPMOST`）能把它抬到前台窗口上面，但前台
+        窗口本身没变。Windows 认为「已经在最前」的窗口再点一下不会重新抬升，
+        于是之后点 DSH 压不下去，得先点一次别的窗口才行（2026-12-07 实报）。
+        所以普通 band 下**先让垫板自己被这一点激活**（`_apply_activation_style`
+        把 NOACTIVATE 撤掉），进程拿到前台后 `SetForegroundWindow(tk)` 把焦点
+        交给内容窗；没抢到前台才退回临时翻顶。置顶开着时垫板保持 no-activate，
+        只顶回同带最前，不碰前台。
+        """
+        tk = self.tk_hwnd
+        if not tk or not self._hwnd:
+            return
+        try:
+            if not user32.IsWindow(tk) or not user32.IsWindowVisible(tk):
+                return
+            topmost = bool(user32.GetWindowLongW(tk, GWL_EXSTYLE)
+                           & WS_EX_TOPMOST)
+            if int(user32.GetForegroundWindow() or 0) != tk:
+                if topmost:
+                    # 本来就在 topmost 带：顶回同带最前，不能翻 NOTOPMOST
+                    user32.SetWindowPos(wintypes.HWND(tk),
+                                        wintypes.HWND(HWND_TOPMOST),
+                                        0, 0, 0, 0,
+                                        core.SWP_NOMOVE | core.SWP_NOSIZE
+                                        | core.SWP_NOACTIVATE)
+                else:
+                    # 真激活内容窗：前台变了，之后点别的窗口才是正常的一次激活
+                    user32.SetForegroundWindow(wintypes.HWND(tk))
+                    if int(user32.GetForegroundWindow() or 0) != tk:
+                        # 没抢到前台（锁屏 / 别的前台进程不放）：退回临时翻顶，
+                        # 至少层级先上去。这一支会有「前台在下面」的短暂病态，
+                        # 下一次激活任何窗口后自愈。
+                        flags = (core.SWP_NOMOVE | core.SWP_NOSIZE
+                                 | core.SWP_NOACTIVATE)
+                        user32.SetWindowPos(wintypes.HWND(tk),
+                                            wintypes.HWND(HWND_TOPMOST),
+                                            0, 0, 0, 0, flags)
+                        user32.SetWindowPos(wintypes.HWND(tk),
+                                            wintypes.HWND(HWND_NOTOPMOST),
+                                            0, 0, 0, 0, flags)
+        except Exception as exc:
+            print("[panel] raise pair failed", repr(exc), flush=True)
+        self._pin_behind()
+
+    def raise_pair(self) -> None:
+        """Tk 线程点中内容窗时调用：排队把这对窗一起抬到前面。"""
+        self._post(("raise",))
 
     def _ensure_surface(self) -> None:
         super()._ensure_surface()
@@ -221,8 +373,15 @@ class CollapsedPanel(core.CollapsedStrip):
 
     def _wndproc(self, hwnd, msg, wparam, lparam):
         if msg == WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE
+            # 置顶关着：让垫板能被这一下点活（随后 `_raise_pair` 把焦点交给 Tk）；
+            # 置顶开着：留在 topmost 带，不抢前台。
+            self._apply_activation_style()
+            return MA_NOACTIVATE if self._tk_topmost() else MA_ACTIVATE
         if msg == core.WM_LBUTTONDOWN:
+            # 点在垫板上 = 点在这对窗上：先把它俩一起抬到普通窗口最前，
+            # 再决定是拖动还是 ▾/✕。置顶关着时垫板刚被这一下点活，
+            # 这一步再把焦点交给 Tk 内容窗。
+            self._raise_pair()
             x = ctypes.c_short(lparam & 0xFFFF).value
             y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
             hit = self._hit(x, y)
@@ -257,4 +416,11 @@ class CollapsedPanel(core.CollapsedStrip):
         if msg == 0x0215:          # WM_CAPTURECHANGED
             self._drag = None
             return 0
+        if msg == core.WM_TIMER:
+            # 30ms 的计时器顺手当 z 序看门狗：Tk 被激活 / lift / ShowWindow 都只动
+            # 它自己，垫板得自己跟上去；不每拍都问，120ms 一次足够。
+            now = time.time()
+            if now - self._zcheck_at >= ZCHECK_SEC:
+                self._zcheck_at = now
+                self._pin_behind()
         return core.CollapsedStrip._wndproc(self, hwnd, msg, wparam, lparam)

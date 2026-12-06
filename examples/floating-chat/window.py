@@ -1488,6 +1488,10 @@ class LiveGlass:
                 # 已经开着的弹窗也要跟着翻面，否则关掉置顶后它们仍然压在别的应用上面。
                 # 幂等：`_follow_dialogs_topmost` 只改属性 + 补链（有标记就不会叠第二条）。
                 self._follow_dialogs_topmost(want)
+                panel = getattr(self, "_panel", None)
+                if panel is not None:
+                    # 两窗折叠态：垫板的「可激活」样式跟着翻（见 `_apply_activation_style`）
+                    panel.set_topmost(bool(want))
             if not want:
                 # 关掉：一次属性翻转就够，不反复对同一个窗口调 SetWindowPos。
                 if getattr(self, "_topmost_on", True):
@@ -1563,9 +1567,10 @@ class LiveGlass:
             self._follow_dialogs_topmost(bool(on))
             if getattr(self, "_strip_active", False) and self._strip is not None:
                 self._strip.set_topmost(bool(on))
-            if self._panel is not None:
+            panel = getattr(self, "_panel", None)
+            if panel is not None:
                 # 垫板插在 Tk 窗后面，翻置顶时跟着翻（否则一块留给上面的窗看）
-                self._panel.set_topmost(bool(on))
+                panel.set_topmost(bool(on))
         except Exception as exc:
             print("apply topmost failed:", repr(exc), flush=True)
 
@@ -1580,6 +1585,9 @@ class LiveGlass:
         else:
             try:
                 self.root.lift()
+                if getattr(self, "_panel_on", False) and self._panel is not None:
+                    # 两窗折叠态：内容窗 lift 会把垫板落在后面，补一次贴回
+                    self._panel.behind()
             except Exception:
                 pass
 
@@ -1628,6 +1636,12 @@ class LiveGlass:
             self.root.lift()
         except Exception:
             pass
+        if getattr(self, "_panel_on", False) and self._panel is not None:
+            # 内容窗被临时翻顶抬到前面了，垫板要跟到它正后方
+            try:
+                self._panel.behind()
+            except Exception:
+                pass
 
     # ---- 协议 ----
 
@@ -3209,6 +3223,25 @@ class LiveGlass:
                 panel.move_to(int(x), int(y))
             except Exception:
                 pass
+
+    def _raise_strip_pair(self) -> None:
+        """点折叠条（内容窗）时，把垫板一起叫到前面。
+
+        两窗方案里 Tk 内容窗和垫板是两扇独立顶层窗：点中文字/按钮只会激活 Tk，
+        垫板留在原地 —— 关掉「保持置顶」后就是「文字在 DSH 上面、垫板在下面」。
+        这里交给垫板线程做：Tk 已拿到前台就只把垫板插回它后面；没拿到（垫板被点、
+        或普通窗越不过前台）就临时翻一次 topmost 再退回（同 `_raise_once`）。
+        """
+        if not (getattr(self, "_collapsed", False)
+                and getattr(self, "_panel_on", False)):
+            return
+        panel = getattr(self, "_panel", None)
+        if panel is None:
+            return
+        try:
+            panel.raise_pair()
+        except Exception as exc:
+            print("strip pair raise failed:", repr(exc), flush=True)
 
     def _start_panel_poll(self) -> None:
         if getattr(self, "_panel_polling", False):
@@ -13394,6 +13427,9 @@ class LiveGlass:
             pass
 
     def _press(self, e):
+        # 点在折叠条上 = 点在这对窗上：先让垫板跟上（两窗模式下 Tk 被激活时
+        # 垫板不会自己动，见 `_raise_strip_pair`）。
+        self._raise_strip_pair()
         self._close_img_menu()
         # 点在主窗上 = 点在设置卡外面（卡片是独立 Toplevel，命中不会走到这儿）。
         # 卡片自己不绑 FocusOut 自动关（那样会「闪一下就没了」），靠这一条收。
