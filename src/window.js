@@ -443,6 +443,34 @@ export function windowAlive() {
 }
 
 /**
+ * 「这次窗没了，是用户自己点的 ✕ 吗？」—— 窗退出前留的一张字条。
+ *
+ * 为什么要它（2026-12-06 实踩）：`node bin/see-window.mjs --force` 重开窗时旧进程被杀，
+ * `windowPidAlive()` 立刻变 false，常驻循环就判成 `window-closed` → 落一条
+ * 「用户关它就是在说『不看了』」的挂断说明 + `hangUp()`，之后 `watch` 一律被硬闸拦。
+ * 也就是说：**照文档重开一次窗，这个会话就再也回不来了**。
+ *
+ * 怎么区分：只有窗口自己在 `_close()` 里写的字条才算用户关窗；被杀 / 崩掉 / `--force`
+ * 重开都留不下字条，那种「没了」走 `gone`：停采集、不挂断，下一条 `watch` 能开回来。
+ *
+ * **读一次就删**：留着的话，15 秒内再来一次崩溃也会被读成"用户关的"。
+ *
+ * @returns {boolean} 15 秒内写过字条 = true（读的同时清掉）
+ */
+export function takeWindowBye({ env = process.env, maxAgeMs = 15_000 } = {}) {
+  const p = join(chatDir(env), 'window-bye.json');
+  let at = 0;
+  try {
+    at = Number(JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')).at) || 0;
+  } catch { /* 没字条：不是用户关的 */ }
+  if (at > 0) {
+    try { unlinkSync(p); } catch { /* 删不掉也当它已经被消费 */ }
+  }
+  if (!at) return false;
+  return Date.now() - at <= maxAgeMs;
+}
+
+/**
  * 同一时刻只允许**一次**开窗在飞。
  *
  * 为什么需要（上游 #75，我们这边三条路都能踩）：pid 要 spawn 之后 700ms 才写

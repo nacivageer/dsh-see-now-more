@@ -1058,7 +1058,9 @@ class LiveGlass:
         if not cfg.get("historyRow"):
             # 底栏是新增的一行：位置不变、往下长，顺手把标记和几何一起落盘
             write_config({"historyRow": True, "geometry": f"{w}x{h}+{x}+{y}"})
-        # 「关联变更」输入行的上边留白：0 = 收起，BAR_H = 打开（窗口向上长高、底边不动）
+        # 2026-12-06：「关联变更」那行展开条整块删掉了，`_pad` 恒为 0。
+        # 字段先留着：`Geometry` 和几处 `if self._pad` 还在读它，删它要动布局数学，
+        # 不在这一刀里做（真要删，等下次动窗口几何时一起）。
         self._pad = 0
         self._geo = Geometry.for_size(w, h, pad=self._pad)
         # 入场：从下方 22px 滑上来（不碰 -alpha，避免和抠色冲突）
@@ -1116,14 +1118,11 @@ class LiveGlass:
         self._bg = None
         self._entry = None
         self._entry_item = None
-        self._bind_entry = None
-        self._bind_entry_item = None
+        # 关联变更（2026-12-06 搬进设置卡）：卡片里的 Entry + 那一行的命中矩形
+        self._settings_bind_entry = None
         self._bind_err = ""
-        self._bind_ok_rect = None
-        self._bind_input_rect = None
+        # 标题栏那颗【本插件设置】的命中矩形（原来这里是「关联变更」那颗 + 输入行的几个 rect）
         self._bind_btn_rect = None
-        # 【本插件设置】：关联变更行最右那颗胶囊的命中矩形 + 设置卡句柄（2026-11-19）
-        self._bind_settings_rect = None
         self._settings = None
         # 底部「历史记录」：按钮 rect + 弹窗句柄（弹窗是独立 Toplevel，不参与玻璃渲染）
         self._history_rect = None
@@ -1242,16 +1241,9 @@ class LiveGlass:
         self.root.after(30, lambda: self._intro_step(0))
         self.root.after(500, self._apply_placement)
         _bind_dbg = os.environ.get("DSH_SEE_BIND_OPEN")
-        if _bind_dbg in ("1", "2"):
-            # 调试入口：注入的鼠标进不了 -transparentcolor 窗，只能这样进「关联变更」态
-            # "1" = 打开停住；"2" = 开一下再关（自测"开/关之后位置有没有跑"）
-            self.root.after(700, self._show_bind_bar)
-            if _bind_dbg == "2":
-                self.root.after(1900, self._hide_bind_bar)
-        elif _bind_dbg == "3":
-            # "3" = 启动 8 秒后开、10 秒后关：留给外部脚本逐帧抓过渡
-            self.root.after(8000, self._show_bind_bar)
-            self.root.after(10000, self._hide_bind_bar)
+        if _bind_dbg in ("1", "2", "3"):
+            # 2026-12-06：关联变更那行已经并进设置卡，这个调试入口改成直接弹卡片。
+            self.root.after(700, self._open_settings)
         if os.environ.get("DSH_SEE_SETTINGS_OPEN") == "1":
             # 调试入口：自动弹设置卡（验收「卡会不会被主窗盖住」用，同 DSH_SEE_BIND_OPEN）
             self.root.after(1500, self._open_settings)
@@ -1648,12 +1640,16 @@ class LiveGlass:
                               self.canvas.itemcget(i, "tags"), flush=True)
                     except Exception as exc:
                         print("    err", exc, flush=True)
-            elif action in ("bindbar", "resize") and DEBUG_CTL:
+            elif action in ("settings", "bindbar", "resize") and DEBUG_CTL:
                 # 调试入口（要 DSH_SEE_DEBUG=1）：-transparentcolor 窗收不到 SendInput，
                 # PostMessage 也进不了 Tk 的绑定，只能靠协议触发；同时挡住"重启时把
                 # 上一轮调试事件重放一遍"——否则窗会自己开一下、变大一次。
-                if action == "bindbar":
-                    self._toggle_bind_bar()
+                # 2026-12-06：「关联变更」展开条没了，`bindbar` 这个动作改成开合设置卡（旧名留着）。
+                if action in ("settings", "bindbar"):
+                    if getattr(self, "_settings", None):
+                        self._close_settings()
+                    else:
+                        self._open_settings()
                 else:
                     rw, rh = int(value[0]), int(value[1])
                     self._pad = 0
@@ -2787,13 +2783,7 @@ class LiveGlass:
     def toggle_collapse(self, _event=None):
         # 收起/展开会换一整套画布，气泡选区不再对应任何字：先清掉（2026-11-10）
         self._clear_sel()
-        # 折叠时没有"标题栏上方"这一说，先把输入行收掉，否则高度和 pad 对不上。
-        # **不在这里记账**（save=False）：收输入行时窗高是中间值（展开高/`_base_h`），
-        # 而 `_collapsed` 这时还是 False，`_save_geometry` 会按「展开态」去读窗高。
-        # 只要窗当时停在过渡尺寸（比如展开请求被 Tk/DPI 吞掉、还停在气泡的 998），
-        # 998 就被写进配置，下次展开/重启矮一截（2026-11-07 23:3x 实踩）。
-        if getattr(self, "_pad", 0):
-            self._hide_bind_bar(save=False)
+        # 2026-12-06：「关联变更」展开条整块删掉了，折叠时没有输入行要收。
         # 收起前先把改名输入框收掉：它会作为 canvas window item 悬在标题上，
         # 收起后没有标题栏可改，留着就是一颗凭空闪的光标（2026-11-08 实报）。
         if getattr(self, "_editing", False):
@@ -3831,8 +3821,6 @@ class LiveGlass:
         self._draw_history_bar()
         # 感官状态行：固定压在「分割线 ↔ 消息视口顶」那条带子里
         self._draw_focus_line()
-        if self._pad:
-            self._draw_bind_bar()
         self._draw_scrollbar()
         self._bind_header()
         if TRACE:
@@ -3842,9 +3830,6 @@ class LiveGlass:
         c.tag_bind("inputzone", "<Button-1>", self._input_press)
         c.tag_raise("close")
         c.tag_raise("send")
-        if self._pad:
-            c.tag_raise("bindbar")      # 气泡/图片可能压上来，输入行必须在最上
-            self._render_bind_input()
 
         self._bar = None
         if not self._plain:       # 纯色模式没有"玻璃高光"，这条线只会浮在标题上
@@ -3887,7 +3872,7 @@ class LiveGlass:
         vis = sum(1 for m in self.feed.messages
                   if msg_key(m.get("sid") or "", m.get("at")) not in hid)
         count = self.feed.status or f"{vis} 条"
-        label = "关联变更"
+        label = "本插件设置"
         f16, f11, f10 = (self.fonts.get(16, True), self.fonts.get(11),
                          self.fonts.get(10))
         tw = f10.measure(label)
@@ -3972,12 +3957,15 @@ class LiveGlass:
                            fill="#ffffff", size=10, tags=("header", "sessionid"))
         try:
             # 上下各留 15px（原来 11px 太薄，用户要求再高一点）
+            # 2026-12-06：这颗从「关联变更」改成「本插件设置」——点它开/收设置卡；
+            # 卡片开着时保持高亮（原来高亮的是输入行最右那颗胶囊，那颗已经没了）。
+            _set_open = bool(getattr(self, "_settings", None))
             c.create_polygon(self._rounded_points(bx0, cy - 15, bx1, cy + 15, 10, 4),
-                             fill=("#17324f" if pad else "#000000"),
-                             outline=(BTN_EDGE_ON if pad else BTN_EDGE), smooth=True,
-                             tags=("header", "bindbtn"))
+                             fill=("#17324f" if _set_open else "#000000"),
+                             outline=(BTN_EDGE_ON if _set_open else BTN_EDGE), smooth=True,
+                             tags=("header", "setbtn", "setbtnbg"))
             self.text.draw((bx0 + bx1) // 2, cy, label, anchor="center",
-                           fill="#ffffff", size=10, tags=("header", "bindbtn"))
+                           fill="#ffffff", size=10, tags=("header", "setbtn"))
             self._bind_btn_rect = (bx0, cy - 15, bx1, cy + 15)
         except Exception:
             self._bind_btn_rect = None
@@ -8334,121 +8322,6 @@ class LiveGlass:
         elif st["page"] in ("viewer", "fav"):
             self._hist_paint(st.get("layout") or [])
 
-    # ---- 「关联变更」：标题栏上方那一行 ----
-
-    BAR_H = 60          # 打开时窗口向上长高的高度（底边不动）
-
-    def _ensure_bind_entry(self) -> None:
-        """会话 ID 输入用的 Entry：和底部输入框一样只当 IME/键盘用，字画在 Canvas 上。"""
-        if self._bind_entry is not None:
-            return
-        self._bind_entry = tk.Entry(self.root, bg=KEY, fg=KEY, insertbackground=KEY,
-                                    relief="flat", bd=0, font=self.fonts.spec(11),
-                                    insertwidth=0, highlightthickness=0)
-        self._bind_entry.bind("<KeyRelease>", self._on_bind_key)
-        self._bind_entry.bind("<Return>", self._confirm_bind)
-        self._bind_entry.bind("<Escape>", self._bind_escape)
-
-    def _draw_bind_bar(self) -> None:
-        """标题栏上方那行：输入栏 + 【确定变更】+【本插件设置】（样式仿下方输入栏与发送按钮）。
-
-        右侧排布（2026-11-19 用户指定「设置胶囊放【确定变更】右边」）：
-            输入栏 | 确定变更（110 宽） | 10px | 本插件设置（104 宽） | 36px 右边距
-        窄窗（480）时输入栏只剩 ~172px，占位文案会自己截断，不影响按钮。
-        """
-        c = self.canvas
-        w = self._geo.width
-        # 胶囊宽度按字实测（2026-11-19 实报：写死 104 装不下「本插件设置」五个字，
-        # 文字从圆角框两边溢出来）。+44 是左右内边距，至少 104。
-        f11b = self.fonts.get(11, True)
-        set_label = "本插件设置"
-        gw = max(104, f11b.measure(set_label) + 44)
-        # 右边距 36 → 设置胶囊 gw → 间隔 10 → 确定变更 110 → 间隔 12 → 输入栏
-        gx1 = w - 36
-        gx0 = gx1 - gw
-        sx1 = gx0 - 10
-        sx0 = sx1 - 110
-        x1 = sx0 - 12
-        x0 = 36
-        y0, y1 = 4, 58
-        sy0, sy1 = y0, y1
-        self._bind_settings_rect = (gx0, y0, gx1, y1)
-        try:
-            c.create_polygon(self._rounded_points(x0, y0, x1, y1, 27, 12),
-                             fill="#060708", outline="#ffffff", smooth=True,
-                             tags=("bindbar", "chrome"))
-            c.create_polygon(self._rounded_points(sx0, sy0, sx1, sy1, 27, 12),
-                             fill="#000000", outline="#ffffff", smooth=True,
-                             tags=("bindbar", "chrome"))
-            self.text.draw((sx0 + sx1) // 2, (sy0 + sy1) // 2, "确定变更", anchor="center",
-                           fill="#ffffff", size=11, bold=True, tags=("bindbar", "chrome"))
-            # 设置胶囊：按字宽拉伸（见上），别再用固定宽度
-            c.create_polygon(self._rounded_points(gx0, y0, gx1, y1, 27, 12),
-                             fill=("#17324f" if getattr(self, "_settings", None) else "#000000"),
-                             outline="#ffffff", smooth=True,
-                             tags=("bindbar", "chrome", "setbtn", "setbtnbg"))
-            self.text.draw((gx0 + gx1) // 2, (y0 + y1) // 2, set_label, anchor="center",
-                           fill="#ffffff", size=11, bold=True,
-                           tags=("bindbar", "chrome", "setbtn"))
-        except Exception:
-            return
-        self._bind_input_rect = (x0, y0, x1, y1)
-        self._bind_ok_rect = (sx0, sy0, sx1, sy1)
-        self._ensure_bind_entry()
-        self._bind_entry_item = c.create_window(
-            x0 + 82, y0 + 27, window=self._bind_entry, anchor="w",
-            width=2, height=2, tags=("bindbar", "chrome"))
-        self._render_bind_input()
-
-    def _render_bind_input(self) -> None:
-        # `_pad` 为 0 说明输入行已经收起：此时还可能有排队的 KeyRelease 打到
-        # `_on_bind_key`，按旧 rect 画字就会在标题栏位置留一条"游离的短 ID"
-        # （2026-11-06 实报：收起后截图里标题左边多出 `4f1ebdde`）。
-        if self._bind_entry is None or not self._pad:
-            return
-        c = self.canvas
-        c.delete("bindtext")
-        x0, y0, _x1, _y1 = self._bind_input_rect or (36, 4, 0, 0)
-        err = getattr(self, "_bind_err", "")
-        try:
-            text = self._bind_entry.get().strip()
-        except Exception:
-            text = ""
-        # 输入栏里的字同样要按框宽截断，否则窄窗会压到【确定变更】上
-        font = self.fonts.get(11)
-        room = max(20, (self._bind_input_rect[2] if self._bind_input_rect else _x1)
-                   - (x0 + 18) - 12)
-        if err:
-            self.text.draw(x0 + 18, y0 + 27, self._fit_text(font, err, room),
-                           anchor="w", fill="#ff9b9b",
-                           size=11, tags=("bindtext", "chrome"))
-        elif not text:
-            ph = "在这里输入要关联的会话 Session ID，长短ID不限"
-            if font.measure(ph) > room:
-                ph = "输入 Session ID"
-            self.text.draw(x0 + 18, y0 + 27, self._fit_text(font, ph, room),
-                           anchor="w", fill="#8e9db2", size=11,
-                           tags=("bindtext", "chrome"))
-        else:
-            # 光标在末尾：长 ID 从左边砍，保证看到的是刚输入的那截
-            shown = text
-            while shown and font.measure(shown) > room:
-                shown = shown[1:]
-            self.text.draw(x0 + 18, y0 + 27, shown, anchor="w", fill="#eef6ff",
-                           size=11, tags=("bindtext", "chrome"))
-        self.text.refresh()
-
-    def _on_bind_key(self, _e=None):
-        self._bind_err = ""
-        self._render_bind_input()
-        return None
-
-    def _toggle_bind_bar(self) -> None:
-        if self._pad:
-            self._hide_bind_bar()
-        else:
-            self._show_bind_bar()
-
     def _place_now(self, w: int | None = None, h: int | None = None) -> None:
         """按 `self._x/_y`（物理像素）摆位置，可选同时改尺寸。
 
@@ -8471,127 +8344,6 @@ class LiveGlass:
                                 sw, sh, flags)
         except Exception as exc:
             print("place failed:", repr(exc), flush=True)
-
-    def _show_bind_bar(self) -> None:
-        """窗口向上长高 BAR_H，新行插在标题栏上方；底边和消息区内容位置都不动。
-
-        一次 SetWindowPos 同时改位置和尺寸：左上角上移 pad、高度 +pad，
-        所以下沿原地不动，不会有"先长高再上移"的中间帧。
-        """
-        if self._pad:
-            return
-        if self._collapsed:
-            # 收起态点【关联变更】：先把窗展开回用户态高度。否则 `_base_h` 记的是
-            # 收起条 / 新消息气泡的高度，关掉输入行时窗会缩回那个高度（2026-11-08
-            # 实测：带 998 的气泡开输入行 → 关掉后窗只剩 998）；之后只要有一笔记账
-            # 落在「窗还没被展开高度盖住」的瞬间，过渡高度就会被当成用户态高度写进
-            # watch-window.json。
-            self.toggle_collapse()
-            if self._collapsed:      # 展开失败就别开输入行
-                return
-        self._sync_pos()          # 用真实坐标，不用可能过期的缓存
-        w, h = self._geo.width, self._geo.height
-        self._base_h = h
-        self._pad = self.BAR_H
-        self._y -= self._pad
-        self._bind_err = ""
-        try:
-            # 1) 先在**旧尺寸**的画布上把新一帧整个画完：内容超出窗口的部分被裁掉，
-            #    用户看不见。这样就不会出现"长出来一条黑的、等它加载"的中间态。
-            self._defer_canvas_size = True
-            self._rebuild(w, h + self._pad)
-            self._defer_canvas_size = False
-            # 2) 一次 SetWindowPos：上移 pad + 长高 pad，已经画好的内容整体露出来
-            self._place_now(w, h + self._pad)
-            self.canvas.config(width=w, height=h + self._pad)
-            # **把 canvas 真的撑大再回事件循环**：`config()` 只是改请求尺寸，
-            # 真正的 pack 重排 + 重绘要等 idle。这一等就是一个 60px 的洞 ——
-            # 窗口已经 1100、canvas 还是 1040，多出来的那条是 toplevel 底色
-            # （-transparentcolor 的 KEY）→ 透出桌面。2026-11-06 逐帧抓到了
-            # 实锤帧：底 60px 是桌面内容。update_idletasks() 强制在这里跑完
-            # 重排/重绘，出事件循环时底图已经是 1100 高的那张。
-            self.root.update_idletasks()
-            if TRACE:
-                print(f"[trace] open w={w} h={h + self._pad} "
-                      f"root={self.root.winfo_width()}x{self.root.winfo_height()} "
-                      f"canvas={self.canvas.winfo_width()}x{self.canvas.winfo_height()} "
-                      f"img={getattr(self._last_frame, 'size', None)}", flush=True)
-            self._ensure_bind_entry()
-            self._bind_entry.delete(0, "end")
-            # 预填**DSH 主窗当前打开的会话**（2026-11-20 用户指出「应该对齐当前窗」）：
-            # 填的就是眼前那个，哪怕它已经是绑定会话（点确定 = 无操作）。
-            # 首选插件从渲染层推来的 current-session.json（即时），读不到才退回
-            # Local Storage 的磁盘副本（见 `session_hint.py` 的说明）。都没有才用旧判据
-            # 「最新未绑定会话」。
-            _cur = ""
-            try:
-                _cur = self._dsh_focused_session()
-            except Exception as _exc:
-                print("focused-session probe failed:", repr(_exc), flush=True)
-            _fallback = ""
-            if not _cur:
-                try:
-                    _fallback = self._latest_unbound_session()
-                except Exception as _exc:
-                    print("prefill failed:", repr(_exc), flush=True)
-            _pre = _bind_prefill(_cur, _fallback)
-            if _pre:
-                self._bind_entry.insert(0, _pre)
-                self._render_bind_input()
-            self._bind_entry.focus_force()
-            print(f"bind open: want={w}x{h + self._pad} got={self.root.winfo_width()}x"
-                  f"{self.root.winfo_height()} @{self.root.winfo_x()},{self.root.winfo_y()}",
-                  flush=True)
-        except Exception as exc:
-            self._defer_canvas_size = False
-            print("bind bar open failed:", repr(exc), flush=True)
-
-    def _bind_escape(self, _e=None):
-        """输入行里的 Esc：只收输入行，并把焦点交回主窗。
-
-        返回 break：别让根上的 `_escape` 再跑一遍（它会再收一次，没必要）。
-        """
-        self._hide_bind_bar()
-        try:
-            self.root.focus_force()
-        except Exception:
-            pass
-        return "break"
-
-    def _hide_bind_bar(self, save: bool = True) -> None:
-        if not self._pad:
-            return
-        self._sync_pos()
-        w = self._geo.width
-        h = max(MIN_H, self._base_h or (self._geo.height - self._pad))
-        self._pad = 0
-        try:
-            # 同一套思路反过来：先在旧（大）窗口上把收起态画完，再一次性缩回去
-            self._defer_canvas_size = True
-            self._rebuild(w, h)
-            self._defer_canvas_size = False
-            self._y += self.BAR_H
-            self._place_now(w, h)
-            self.canvas.config(width=w, height=h)
-            self.root.update_idletasks()
-            if TRACE:
-                print(f"[trace] close w={w} h={h} "
-                      f"root={self.root.winfo_width()}x{self.root.winfo_height()} "
-                      f"canvas={self.canvas.winfo_width()}x{self.canvas.winfo_height()} "
-                      f"img={getattr(self._last_frame, 'size', None)}", flush=True)
-            self._bind_err = ""
-        except Exception as exc:
-            self._defer_canvas_size = False
-            print("bind bar close failed:", repr(exc), flush=True)
-        if save:
-            self._save_geometry()
-
-    def _focus_bind_input(self, _e=None) -> None:
-        try:
-            self._bind_entry.focus_force()
-            self._bind_entry.icursor("end")
-        except Exception:
-            pass
 
     def _sessions_root(self) -> Path:
         return Path(os.environ.get("DSH_HOME") or os.path.expanduser("~/.dsh")) / "sessions"
@@ -8758,22 +8510,27 @@ class LiveGlass:
         os.replace(tmp, path)
 
     def _confirm_bind(self, _e=None):
-        """只有这一下才动状态：解析 → 写 see-now.json → 收起 → 标题栏跟着刷新。"""
+        """只有这一下才动状态：解析 → 写 see-now.json → 标题栏刷新。
+
+        2026-12-06：输入框从「标题栏上方那行」搬进【本插件设置】卡，这里改成
+        读卡片里的 Entry（`_settings_bind_entry`），结果回写到卡片那行（不再收起什么）。
+        """
         text = ""
         try:
-            text = self._bind_entry.get() if self._bind_entry else ""
+            _e = getattr(self, "_settings_bind_entry", None)
+            text = _e.get() if _e else ""
         except Exception:
             pass
         sid, err = self._resolve_session(text)
         if err:
             self._bind_err = err
-            self._render_bind_input()
+            self._settings_bind_render()
             return "break"
         try:
             self._write_bound_session(sid)
         except Exception as exc:
             self._bind_err = f"写不进 see-now.json：{exc}"
-            self._render_bind_input()
+            self._settings_bind_render()
             return "break"
         old = getattr(self, "_bound_full", "")
         self._bound_full = sid
@@ -8784,8 +8541,9 @@ class LiveGlass:
         if sid and old != sid:
             self._announce_bind(sid)
         self.feed.set_sid(sid)
-        self._hide_bind_bar()
+        self._bind_err = ""
         self._refresh_header()
+        self._settings_bind_render()
         return "break"
 
     def _announce_bind(self, sid: str) -> None:
@@ -9807,7 +9565,8 @@ class LiveGlass:
         # 左上角的偏移，不是屏幕绝对坐标：窗挪了卡跟着走），松手时写、这里读回来。
         self._settings = {"win": win, "canvas": c, "cw": 0, "ch": 0, "head": 68,
                           "pos": None, "off": self._settings_offset_saved(),
-                          "rows": [], "hits": [], "mode": None, "drag": None}
+                          "rows": [], "hits": [], "mode": None, "drag": None,
+                          "bind_rect_abs": None}
         # **只绑 canvas**：canvas 与 Toplevel 同绑 <Button-1> 会一次点击跑两遍，
         # 一格跳两档（2026-11-19 实报）。拖动另绑 Motion。
         c.bind("<Button-1>", self._settings_click)
@@ -9815,7 +9574,21 @@ class LiveGlass:
             w.bind("<B1-Motion>", self._settings_drag)
             w.bind("<ButtonRelease-1>", self._settings_drag_end)
         win.bind("<Escape>", lambda _e: self._close_settings())
+        # 「关联变更」输入框（2026-12-06 从标题栏上方那行搬进来）：卡片每次打开重建一次
+        self._ensure_settings_bind_entry()
+        self._settings_bind_prefill()
         self._settings_paint()
+        # 光标闪烁：代次每开一张 +1，旧链醒来会对不上代次自己断掉
+        self._settings_gen = getattr(self, "_settings_gen", 0) + 1
+        self._settings_caret_on = True
+        try:
+            win.after(self.SETTINGS_CARET_MS, lambda: self._settings_caret_tick(self._settings_gen))
+        except Exception:
+            pass
+        # 调试入口（和 DSH_SEE_SETTINGS_OPEN 配套）：开卡即聚焦输入框，
+        # 用来验"光标画在哪儿"—— 注入的鼠标点不进来，只能这样。
+        if os.environ.get("DSH_SEE_SETTINGS_FOCUS") == "1":
+            self._settings_bind_focus()
 
     def _settings_paint(self) -> None:
         """按当前状态重画卡片内容。
@@ -9833,8 +9606,13 @@ class LiveGlass:
         mode_now = self._live_mode() or data.get("mode", "both")
         if mode_now not in self.MODE_COLORS:
             mode_now = "both"
-        # 左栏「看」：感官模式 / 预设 / 声音 / 朗读 / 节奏与画质
-        left = [{"kind": "header", "text": "点击选项即可变更当前感官模式", "h": 40}]
+        # 左栏「看」：关联变更 / 感官模式 / 预设 / 声音 / 朗读 / 节奏与画质
+        # 2026-12-06：卡片最上面加「关联变更」（输入框 + 确定变更）。它原来是标题栏上方
+        # 单独一行（点标题栏那颗按钮展开），用户要求并进卡片、放在感官模式上方。
+        left = [{"kind": "header", "text": "关联变更（主窗的话投给它）", "h": 36},
+                {"kind": "bindrow", "h": 56},
+                {"kind": "sep", "h": 8},
+                {"kind": "header", "text": "点击选项即可变更当前感官模式", "h": 40}]
         # 标题下面那句：切档会用声音报一遍当前模式（2026-12-04 要求）。
         # **一句断成两行**：卡片是自绘 Canvas，提示行不折行、不省略，这一句排成单行
         # 要 720px，而栏内可用宽度只有 414px —— 断在「每次 / 感官模式」之间。
@@ -10010,7 +9788,30 @@ class LiveGlass:
                 pending = (x0, set(c.find_all()) - before)
                 continue
             hits.append((x0, x0 + colw, y0, y1, r))
-            if kind == "mode":
+            if kind == "bindrow":
+                # 输入框（左）＋【确定变更】（右）——**按主输入框的样式来**（2026-12-06 口径：
+                # "跟悬浮窗输入框统一一下，现在有点粗糙"）：同字号 11、同留白 18、
+                # 同占位色 #8e9db2、聚焦时画那颗 2px 闪烁光标。
+                iy0, iy1 = y0 + 5, y1 - 5
+                inp = (24, iy0, cw - 152, iy1)
+                ok = (cw - 138, iy0, cw - 16, iy1)
+                r["input"], r["ok"] = inp, ok
+                st["bind_rect_abs"] = (x0 + inp[0], inp[1], x0 + inp[2], inp[3])
+                c.create_polygon(self._rounded_points(inp[0], iy0, inp[2], iy1, 23, 12),
+                                 fill="#060708", outline="#3a4759", smooth=True)
+                c.create_polygon(self._rounded_points(ok[0], iy0, ok[2], iy1, 23, 12),
+                                 fill="#000000", outline="#ffffff", smooth=True)
+                c.create_text((ok[0] + ok[2]) // 2, (iy0 + iy1) // 2, text="确定变更",
+                              anchor="center", fill="#ffffff", font=f12b)
+                self._settings_bind_text(inp, f11)
+                self._settings_bind_caret(c, inp)
+                _be = getattr(self, "_settings_bind_entry", None)
+                if _be is not None:
+                    # 只有 2×2 是"看不见的输入焦点"，字由 `_settings_bind_text` 画
+                    c.create_window(inp[0] + 18, (iy0 + iy1) // 2,
+                                    window=_be, anchor="w",
+                                    width=2, height=2)
+            elif kind == "mode":
                 sel = r["value"] == mode_now
                 c.create_rectangle(16, y0 + 2, cw - 16, y1 - 2,
                                    fill=("#16202c" if sel else ""), outline="",
@@ -10225,6 +10026,15 @@ class LiveGlass:
         for x0, x1, y0, y1, r in st["hits"]:
             if not (y0 <= e.y <= y1 and x0 <= e.x <= x1):
                 continue
+            if r["kind"] == "bindrow":
+                # 行内矩形是**列坐标**，换算成卡片坐标要加列起点 x0（两栏时左栏才是 0）
+                ox0, oy0, ox1, oy1 = r.get("ok") or (0, 0, 0, 0)
+                ix0, iy0, ix1, iy1 = r.get("input") or (0, 0, 0, 0)
+                if x0 + ox0 <= e.x <= x0 + ox1 and oy0 <= e.y <= oy1:
+                    self._confirm_bind()
+                elif x0 + ix0 <= e.x <= x0 + ix1 and iy0 <= e.y <= iy1:
+                    self._focus_settings_bind()
+                return
             if r["kind"] == "mode":
                 self._settings_pick_mode(r["value"])
             elif r["kind"] == "gmode":
@@ -10816,8 +10626,17 @@ class LiveGlass:
     def _close_settings(self) -> None:
         st = getattr(self, "_settings", None)
         self._settings = None
+        # 输入框是卡片的子控件：卡片没了它必须一起死，否则留着抢键盘焦点
         try:
-            self.canvas.itemconfigure("setbtnbg", fill="#000000")
+            if getattr(self, "_settings_bind_entry", None) is not None:
+                self._settings_bind_entry.destroy()
+        except Exception:
+            pass
+        self._settings_bind_entry = None
+        self._bind_err = ""
+        # 标题栏那颗【本插件设置】的高亮跟着关（2026-12-06 起高亮在标题栏，不在输入行）
+        try:
+            self._refresh_header()
         except Exception:
             pass
         if not st:
@@ -10826,6 +10645,193 @@ class LiveGlass:
             st["win"].destroy()
         except Exception:
             pass
+
+    # ---- 关联变更（卡片里那一行；2026-12-06 从「标题栏上方那行」搬进来）----
+
+    def _ensure_settings_bind_entry(self) -> None:
+        """卡片里的会话 ID 输入框：隐藏 Entry + 字画在 Canvas 上（和主输入框同一套）。
+
+        为什么用真的 Entry：粘贴 / 全选 / Home / End 都是 Tk 现成的，自己搓键处理要漏
+        一堆边角。会话 ID 是 ASCII，不需要输入法候选窗。
+        """
+        st = self._settings
+        if not st:
+            return
+        e = getattr(self, "_settings_bind_entry", None)
+        try:
+            if e is not None and e.winfo_exists():
+                return
+        except Exception:
+            pass
+        e = tk.Entry(st["win"], bg=KEY, fg=KEY, insertbackground=KEY, relief="flat", bd=0,
+                     font=self.fonts.spec(11), insertwidth=0, highlightthickness=0)
+        # KeyRelease 重画整张卡：输入框里的字是画在 Canvas 上的，不重画就看不到自己打的字
+        e.bind("<KeyRelease>", lambda _ev: self._settings_bind_render())
+        # 焦点进出：进 → 撤占位 + 画光标（轻操作，不重画整张卡，免得 FocusIn 里再触发焦点事件）；
+        # 出 → 整张重画一次（占位回来、光标消失）。重画不会反过来改变焦点。
+        e.bind("<FocusIn>", lambda _ev: self._settings_bind_focus())
+        e.bind("<FocusOut>", lambda _ev: self._settings_bind_render())
+        e.bind("<Return>", self._confirm_bind)
+        e.bind("<Escape>", lambda _ev: self._close_settings())
+        self._settings_bind_entry = e
+
+    def _settings_bind_prefill(self) -> None:
+        """预填「DSH 主窗当前打开的会话」（原来那行也是这么填的）。
+
+        首选 `current-session.json`（插件从渲染层推来的，即时），读不到才退回
+        「最新未绑定会话」。填错了只是多改几个字。
+        """
+        e = getattr(self, "_settings_bind_entry", None)
+        if e is None:
+            return
+        try:
+            e.delete(0, "end")
+            cur = ""
+            try:
+                cur = self._dsh_focused_session()
+            except Exception:
+                cur = ""
+            fallback = ""
+            if not cur:
+                try:
+                    fallback = self._latest_unbound_session()
+                except Exception:
+                    fallback = ""
+            pre = _bind_prefill(cur, fallback)
+            if pre:
+                e.insert(0, pre)
+        except Exception as exc:
+            print("bind prefill failed:", repr(exc), flush=True)
+
+    def _settings_bind_text(self, rect, font) -> None:
+        """输入框里那行字：错误（红）→ 已填 → 占位。"""
+        st = self._settings
+        if not st:
+            return
+        c = st["canvas"]
+        x0, y0, x1, y1 = rect
+        room = max(20, (x1 - x0) - 18 - 14)
+        text = ""
+        try:
+            _e = getattr(self, "_settings_bind_entry", None)
+            text = _e.get().strip() if _e else ""
+        except Exception:
+            text = ""
+        err = getattr(self, "_bind_err", "")
+        cy = (y0 + y1) // 2
+        # 聚焦且为空：**只画光标，不画占位** —— 和主输入框同一条规矩。
+        # 两样都画的话，2px 的光标正好压在「输」字上，看起来就是一颗迷之白点（2026-12-06 实报）。
+        focused = False
+        try:
+            st_win = st.get("win")
+            focused = st_win is not None and st_win.focus_get() is getattr(self, "_settings_bind_entry", None)
+        except Exception:
+            focused = False
+        if err:
+            c.create_text(x0 + 18, cy, text=self._fit_text(font, err, room),
+                          anchor="w", fill="#ff9b9b", font=font)
+        elif not text:
+            if not focused:
+                ph = "输入会话 Session ID（长短都行）"
+                c.create_text(x0 + 18, cy, text=self._fit_text(font, ph, room),
+                              anchor="w", fill="#8e9db2", font=font,
+                              tags=("settbindph",))
+        else:
+            shown = text
+            while shown and font.measure(shown) > room:
+                shown = shown[1:]
+            c.create_text(x0 + 18, cy, text=shown, anchor="w", fill="#eef6ff", font=font)
+
+    # 和主输入框同一颗光标：2px 亮白、上下各 10px、520ms 闪一次（`_caret_item` 那套的卡片版）
+    SETTINGS_CARET_MS = 520
+
+    def _settings_bind_caret(self, c, rect) -> None:
+        """聚焦时在插入点画光标。`rect` 用**画这张卡时的坐标系**（列坐标，由 pending 平移）。"""
+        try:
+            c.delete("settbindcaret")
+        except Exception:
+            pass
+        if not rect:
+            return
+        e = getattr(self, "_settings_bind_entry", None)
+        st = getattr(self, "_settings", None)
+        if e is None or not st:
+            return
+        try:
+            focused = st["win"].focus_get() is e
+        except Exception:
+            focused = False
+        if not focused or not getattr(self, "_settings_caret_on", True):
+            return
+        try:
+            text = e.get()
+            idx = max(0, min(len(text), int(e.index("insert"))))
+        except Exception:
+            return
+        font = self.fonts.get(11)
+        x = rect[0] + 18 + sum(self._char_w(font, ch) for ch in text[:idx])
+        cy = (rect[1] + rect[3]) // 2
+        try:
+            c.create_line(x, cy - 10, x, cy + 10, fill="#eaf4ff", width=2,
+                          tags=("settbindcaret",))
+        except Exception:
+            pass
+
+    def _settings_caret_tick(self, gen=None) -> None:
+        """卡片开着才继续排下一拍（关掉就断链，不留空转的 after）。
+
+        `gen` 是这一张卡的代次：`_open_settings` 每开一张 +1。旧的 `after` 链即使
+        晚一拍醒来，代次对不上就自己断了 —— 否则重开卡片会叠出两条闪烁链。
+        """
+        st = getattr(self, "_settings", None)
+        if not st or (gen is not None and gen != getattr(self, "_settings_gen", 0)):
+            return
+        self._settings_caret_on = not getattr(self, "_settings_caret_on", True)
+        try:
+            self._settings_bind_caret(st["canvas"], st.get("bind_rect_abs"))
+        except Exception:
+            pass
+        try:
+            st["win"].after(self.SETTINGS_CARET_MS, lambda: self._settings_caret_tick(gen))
+        except Exception:
+            pass
+
+    def _settings_bind_focus(self) -> None:
+        """点输入框：聚焦 + 占位立刻撤掉 + 光标画出来（不等下一拍闪烁）。
+
+        **占位必须撤掉**：2px 的光标和占位文案都从 x0+18 起画，不撤的话光标正好压在
+        「输」字上，看起来是一颗迷之白点（2026-12-06 实报）。主输入框也是这么分的：
+        聚焦时不画占位、只画光标。
+        """
+        e = getattr(self, "_settings_bind_entry", None)
+        try:
+            e.focus_force()
+            e.icursor("end")
+        except Exception:
+            return
+        self._settings_caret_on = True
+        st = getattr(self, "_settings", None)
+        if not st:
+            return
+        try:
+            st["canvas"].delete("settbindph")
+        except Exception:
+            pass
+        try:
+            self._settings_bind_caret(st["canvas"], st.get("bind_rect_abs"))
+        except Exception:
+            pass
+
+    def _settings_bind_render(self) -> None:
+        """重画卡片（输入框文字 / 错误提示都在 paint 里画）。"""
+        try:
+            self._settings_rebuild()
+        except Exception:
+            pass
+
+    def _focus_settings_bind(self) -> None:
+        """点输入框 = 聚焦并把光标画出来（实现见 `_settings_bind_focus`）。"""
+        self._settings_bind_focus()
 
     def _menu_popup(self, x_root, y_root, items, on_pick) -> None:
         """通用右键弹层（图片菜单 / 气泡菜单共用）。
@@ -12378,13 +12384,19 @@ class LiveGlass:
                     return "break"
             except Exception:
                 pass
+        # **留一张「是我关的」字条**（2026-12-06）：插件靠它区分「用户点 ✕」和
+        # 「进程被杀 / 被 `see-window.mjs --force` 重开」。后者以前也被当成"用户不看了"，
+        # 会落一条挂断说明并 `hangUp()`，之后 `watch` 一律被硬闸拦 —— 重开一次窗，
+        # 这个会话就再也回不来了。没有字条的"窗没了"只停采集、不挂断。
+        try:
+            (cache_dir() / "window-bye.json").write_text(
+                json.dumps({"at": int(time.time() * 1000), "why": "user-close"}),
+                encoding="utf-8")
+        except Exception:
+            pass
         # 预览窗 / 设置卡都是独立 Toplevel：主窗关掉时必须一起走，否则留一张图/一块面板挂在桌面上
         self._close_viewer()
         self._close_settings()
-        if self._pad:
-            # 「关联变更」输入行开着时，✕ 仍然是**关整窗**（2026-11-30 用户报：原来只收了输入行）。
-            # 这里只把它的高度收回去，别让 _save_geometry 把加高后的窗高记下来。
-            self._hide_bind_bar(save=False)
         try:
             self._save_geometry()
             self._stop_mic()
@@ -12519,12 +12531,12 @@ class LiveGlass:
         self._close_img_menu()
         # 点在主窗上 = 点在设置卡外面（卡片是独立 Toplevel，命中不会走到这儿）。
         # 卡片自己不绑 FocusOut 自动关（那样会「闪一下就没了」），靠这一条收。
-        # **但点在【本插件设置】胶囊上不算"外面"**：那一下要留给 toggle（2026-11-19
-        # 用户要求：再点一次应该收起，而不是重开）。
-        _setr = getattr(self, "_bind_settings_rect", None)
+        # **但点在标题栏那颗【本插件设置】上不算"外面"**：那一下要留给下面那个 toggle
+        #（2026-11-19 用户要求：再点一次应该收起，而不是重开）。2026-12-06 改到标题栏之后，
+        # 判定矩形也换成标题栏那颗的 —— 原来挂在输入行最右那颗胶囊上（那颗已经没了）。
+        _setr = getattr(self, "_bind_btn_rect", None)
         _on_set_btn = bool(
-            self._pad and _setr
-            and _setr[0] <= e.x <= _setr[2] and _setr[1] <= e.y <= _setr[3]
+            _setr and _setr[0] <= e.x <= _setr[2] and _setr[1] <= e.y <= _setr[3]
         )
         if getattr(self, "_settings", None) and not _on_set_btn:
             self._close_settings()
@@ -12563,29 +12575,14 @@ class LiveGlass:
         if hr is not None and hr[0] <= e.x <= hr[2] and hr[1] <= e.y <= hr[3]:
             self._toggle_history()
             return
-        # 「关联变更」这一行：确定变更 / 输入框（在标题栏上方）
-        if self._pad:
-            r = getattr(self, "_bind_ok_rect", None)
-            if r is not None and r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
-                self._confirm_bind()
-                return
-            # 【本插件设置】在这条行的最右边（2026-11-19 用户指定）
-            r = getattr(self, "_bind_settings_rect", None)
-            if r is not None and r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
-                # 开着就收起，没开就打开（2026-11-19 用户要求）
-                if getattr(self, "_settings", None):
-                    self._close_settings()
-                else:
-                    self._open_settings()
-                return
-            r = getattr(self, "_bind_input_rect", None)
-            if r is not None and r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
-                self._focus_bind_input()
-                return
-        # 标题栏那颗【关联变更】
+        # 标题栏那颗【本插件设置】（2026-12-06 从「关联变更」改过来）：
+        # 开着就收起，没开就打开。关联变更多了一行输入，挪进卡片里了。
         r = getattr(self, "_bind_btn_rect", None)
         if r is not None and r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
-            self._toggle_bind_bar()
+            if getattr(self, "_settings", None):
+                self._close_settings()
+            else:
+                self._open_settings()
             return
         # 标题栏那颗「收回」
         cr = getattr(self, "_collapse_rect", None)
@@ -12772,21 +12769,26 @@ class LiveGlass:
             self._refresh_collapsed(force=True)
 
     def _escape(self, _e=None):
-        """Esc：清气泡选区 → 关看图窗 → 收起「关联变更」输入行。
+        """Esc：清气泡选区 → 关看图窗。
 
         **不关整窗**（2026-11-30 定：没必要让 Esc 关悬浮窗；关窗只走标题栏 ✕）。
+        设置卡自己绑了 Esc（卡片是独立 Toplevel）。
         """
         if self._clear_sel():
             return "break"
         if self._viewer_alive():
             self._close_viewer()
             return "break"
-        if self._pad:
-            self._hide_bind_bar()
         return "break"
 
     def run(self):
         self.root.bind("<Escape>", self._escape)
+        # Alt+F4 / 任务栏「关闭」也走 `_close()`：那条路才会留「是我关的」字条
+        #（2026-12-06，见 `_close` 里写 window-bye.json 那一段）。
+        try:
+            self.root.protocol("WM_DELETE_WINDOW", self._close)
+        except Exception:
+            pass
         self.root.after(1000, self._price_tick)     # 价格时段标签：跨期/倒计时
         self.root.bind("<MouseWheel>", self._wheel)
         # 焦点不在输入框时也能贴图（root 级兜底；Entry 有焦点时走 Entry 那条）

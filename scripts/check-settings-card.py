@@ -608,13 +608,16 @@ def test_close_behavior_source():
     """✕ 是唯一的关窗入口；Esc 不关整窗（2026-11-30 定：没必要）。
 
     以前 `_escape` 最后调 `_close()`，输入框里的 Esc 还会因为焦点链把整窗关掉。
+    2026-12-06：「关联变更」展开条删掉了（输入框并进设置卡），所以原来那条
+    「✕ 前先 `_hide_bind_bar(save=False)`」的守卫换成：✕ 必须把设置卡一起收掉
+    （否则留一块面板挂在桌面上），并且**不许**再出现收输入行高度的动作。
     """
     src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
     esc = src[src.index('def _escape'):src.index('def run(')]
     assert '_close()' not in esc, 'Esc 又在关整窗了（定：没必要，关窗只走 ✕）'
     close = src[src.index('def _close'):src.index('def _edge_at')]
-    assert 'self._hide_bind_bar(save=False)' in close, (
-        '✕ 关窗时没先把输入行高度收回去，geometry 会被记高')
+    assert 'self._close_settings()' in close, '✕ 关窗时没把设置卡一起收掉'
+    assert '_hide_bind_bar' not in src, '关联变更展开条已经删了，别留着旧调用'
 
 
 def test_dialog_owner(tmp):
@@ -760,6 +763,74 @@ def test_scope_notice_source():
         assert '"%s"' % value in hints, '档位 %s 没有说明文案' % value
 
 
+def test_bind_row(tmp):
+    """「关联变更」那一行（2026-12-06 从标题栏上方搬进卡片）。
+
+    钉三件：
+      1. 它在卡片里、且**排在感官模式之前**（用户指定的位置）；
+      2. 输入和「确定变更」各有自己的命中区，都在列内、不重叠；
+      3. 接线：点输入框聚焦 Entry、点按钮走 `_confirm_bind`（源码守卫 —— 离屏里不模拟点击）。
+    """
+    root, c, w, st, _calls = paint(tmp, None)
+    try:
+        rows = st['rows']
+        kinds = [r['kind'] for r in rows]
+        assert 'bindrow' in kinds, '卡片里没有关联变更那一行'
+        i_bind = kinds.index('bindrow')
+        i_mode = kinds.index('mode')
+        assert i_bind < i_mode, '关联变更应该在感官模式上方（用户指定）'
+        row = rows[i_bind]
+        ix0, iy0, ix1, iy1 = row['input']
+        ox0, oy0, ox1, oy1 = row['ok']
+        colw = w.SETTINGS_COLW
+        assert 0 <= ix0 < ix1 <= ox0 < ox1 <= colw, (row['input'], row['ok'], colw)
+        assert iy0 < iy1 and oy0 == iy0 and oy1 == iy1, '输入框和按钮不在同一条水平线上'
+        hit = [h for h in st['hits'] if h[4] is row]
+        assert hit, '关联变更这一行没有登记命中区，点不到'
+        src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+        click = src[src.index('def _settings_click'):src.index('def _settings_pick_mode')]
+        assert 'self._confirm_bind()' in click, '点「确定变更」没有走 _confirm_bind'
+        assert 'self._focus_settings_bind()' in click, '点输入框没有聚焦 Entry'
+    finally:
+        root.destroy()
+
+
+def test_bind_focus_caret(tmp):
+    """聚焦时占位让位给光标 —— 那颗「迷之白点」（2026-12-06 实报）。
+
+    占位文案和 2px 光标都从输入框左边 +18 起画；两样都画的话光标正好压在第一个字上，
+    放大看就是一颗白点。主输入框早就是「聚焦不画占位、只画光标」，这里跟它对齐。
+    """
+    root, c, w, st, _calls = paint(tmp, None)
+    try:
+        assert c.find_withtag('settbindph'), '未聚焦时应该有占位文案'
+        assert not c.find_withtag('settbindcaret'), '未聚焦时不该有光标'
+
+        class FakeEntry:
+            def focus_force(self):
+                pass
+
+            def icursor(self, _):
+                pass
+
+            def get(self):
+                return ''
+
+            def index(self, _):
+                return 0
+
+        fe = FakeEntry()
+        from window import LiveGlass       # paint() 里才把 examples/floating-chat 加进 sys.path
+        w._settings_bind_entry = fe
+        st['win'].focus_get = lambda: fe      # 让"已聚焦"成立
+        w._settings_caret_on = True
+        LiveGlass._settings_bind_focus(w)
+        assert not c.find_withtag('settbindph'), '聚焦后占位必须撤掉（否则光标压字成白点）'
+        assert c.find_withtag('settbindcaret'), '聚焦后应该画出光标'
+    finally:
+        root.destroy()
+
+
 def main():
     if tk is None:
         print('SKIP no tkinter')
@@ -788,6 +859,8 @@ def main():
             test_dialog_round_source()
             test_viewer_round_source()
             test_close_behavior_source()
+            test_bind_row(tmp)
+            test_bind_focus_caret(tmp)
             test_dialog_owner(tmp)
     except Exception as exc:  # noqa: BLE001
         if 'Tcl' in repr(exc) or 'display' in repr(exc):

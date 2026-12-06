@@ -29,7 +29,7 @@
  */
 
 
-import { startTicker, wakeWithRetry, deliveryMode } from './timer.js';import { windowAlive, windowPidAlive } from './window.js';
+import { startTicker, wakeWithRetry, deliveryMode } from './timer.js';import { windowAlive, windowPidAlive, takeWindowBye } from './window.js';
 import { transcriptPath, transcriptRelPath } from './transcript.js';
 
 import { appendSpoken, chatWatcherShared, chatWaiterCount, dshHome, isFloatUserEntry, lastSaidNote,
@@ -273,14 +273,18 @@ export const WINDOW_GONE_TICKS = 3;
  * 实测复现：pid 指向活着的进程、只把心跳文件的 mtime 往前拨 8 秒，
  * 循环第一拍就 `window-closed`。
  *
- * @returns {'closed'|'stalled'|null}
- *   - `closed`：进程真没了（用户关的，或它崩了）→ 照旧停 + 挂断
- *   - `stalled`：进程还在、只是心跳断了 → 连续够多拍才停，**且不挂断**，
- *     下一条 `watch` 能自己把窗重开起来
+ * @returns {'closed'|'gone'|'stalled'|null}
+ *   - `closed`：进程没了**且窗自己留了「是我关的」字条** → 用户点的 ✕，照旧停 + 挂断
+ *   - `gone`：进程没了但没字条（被杀 / 崩了 / `see-window.mjs --force` 重开）→ 够拍数才停，
+ *     **不挂断**，下一条 `watch` 能自己把窗开回来
+ *   - `stalled`：进程还在、只是心跳断了 → 连续够多拍才停，**且不挂断**
  */
-export function windowVerdict({ wasOpen = false, alive = false, pidAlive = false, goneTicks = 0 } = {}) {
+export function windowVerdict({ wasOpen = false, alive = false, pidAlive = false, goneTicks = 0,
+                                closedByUser = false } = {}) {
   if (!wasOpen || alive) return null;
-  if (!pidAlive) return 'closed';
+  // 进程没了：只有字条能证明是用户关的（2026-12-06）。没字条先别急着判 ——
+  // `--force` 重开只要两三秒，够拍数之后才认它真没了（别把换窗当成关窗）。
+  if (!pidAlive) return closedByUser ? 'closed' : (goneTicks >= WINDOW_GONE_TICKS ? 'gone' : null);
   return goneTicks >= WINDOW_GONE_TICKS ? 'stalled' : null;
 }
 
@@ -914,6 +918,8 @@ export function startLoop({
         windowGoneTicks += 1;
         const verdict = windowVerdict({
           wasOpen, alive: winAlive, pidAlive: windowPidAlive(), goneTicks: windowGoneTicks,
+          // 只在窗真的没了的时候读那张字条（读一次就删，见 `takeWindowBye`）
+          closedByUser: winAlive ? false : takeWindowBye(),
         });
         /**
          * 窗没了怎么办，看用户选的那一档（`onWindowClose`）：
@@ -927,7 +933,8 @@ export function startLoop({
          */
         const closeMode = windowCloseMode();
         if (verdict && closeMode === 'stop') {
-          stop(verdict === 'closed' ? 'window-closed' : 'window-stalled');
+          stop(verdict === 'closed' ? 'window-closed'
+            : verdict === 'gone' ? 'window-gone' : 'window-stalled');
           return;
         }
         if (verdict && !windowGoneNoted) {
