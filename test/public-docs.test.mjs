@@ -15,37 +15,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PATTERNS, PUBLIC_DOCS } from '../scripts/public-surface-patterns.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 
-/** 随仓发布的文档。 */
-const FILES = [
-  'CHANGELOG.md',
-  'README.md',
-  'INSTALL.md',
-  'AGENTS.md',
-  'docs/机制.md',
-  'docs/实测.md',
-  'docs/决策记录.md',
-  'docs/固定句.md',
-];
-
-/** 私人称呼 + 决策归属 / 日期 / 原话；`她` 指用户时也不行。 */
-const PATTERNS = [
-  { re: /格(亲测|实测|要的|定的|定[:：]|说|问|指出|的原话)/, why: '私人称呼 + 决策归属' },
-  { re: /格[ 　]?20\d\d/, why: '私人称呼 + 日期' },
-  { re: /格(选|要求|原话)/, why: '私人称呼 + 动作' },
-  { re: /格的原/, why: '私人称呼 + 所有格' },
-  { re: /格(当天|当场|报|自己|这边|那边)/, why: '私人称呼 + 动作' },
-  { re: /(由|问|给|让|跟|请|叫|找)格/, why: '私人称呼 + 动作' },
-  { re: /(用户|她)的原话/, why: '私人引语' },
-  { re: /用户原话/, why: '私人引语（relay 里叫「用户消息」）' },
-  { re: /她(?!们)/, why: '第三人称指代用户（公开文档写「用户」）' },
-  { re: /交接文|handoff|docs\/tasks|任务书/, why: '指向内部记录' },
-  { re: /私人称呼|私下决策|公开文档守卫/, why: '元操作播报' },
-];
-
-for (const file of FILES) {
+for (const file of PUBLIC_DOCS) {
   test(`${file}：不写私人称呼 / 私下决策的引语`, () => {
     const text = readFileSync(join(ROOT, file), 'utf8');
     const bad = [];
