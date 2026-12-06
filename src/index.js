@@ -890,21 +890,17 @@ async function registerAll(ctx) {
    * 插件就能自动"看见"设置里那把 key（2026-11-19）。
    */
   /**
-   * 朗读范围（2026-11-20 用户定的四档；2026-12-03 `full` 改名「精炼」）：
-   * - `off`      关：只有 `say` 会被念（现状）
-   * - `notify`   只提示有新消息
-   * - `reaction` 陪看循环在跑时，念模型这次的反应（截 200 字）——打游戏/看视频时的出声渠道
+   * 朗读范围（2026-11-20 用户定的四档；2026-12-03 `full` 改名「精炼」；
+   * 2026-12-06 `reaction` 去掉陪看循环门槛、改名「正文」）：
+   * - `off`      关：什么都不念（`say` 也静默，气泡照写）
+   * - `notify`   固定句提示：`say` 和普通回复都念「我发了新消息」那一组
+   * - `reaction` 正文（≤200 字）：念模型回复正文，超过 200 字换成一句长文提醒
    * - `full`     精炼：只念开头 / 判断 / 提问，末尾补「详情请看我发的原文」；
    *              想听全文时说一句，`repeat` 会重读那一轮。付费音色（DeepSeek 官方）也能用
    *              —— 计费按**实际送出去的字数**算，精炼稿通常比全文短（2026-12-04 放开）。
    *
-   * 这里用 try/catch 包住 `loop` 的访问：钩子注册早于 `let loop` 的声明，极端情况下
-   * 提前触发会命中 TDZ，catch 住就当"循环没在跑"。
+   * **热读**：它是行为开关、不是管线参数，改完不该逼人重启。
    */
-  const loopActiveNow = () => {
-    try { return Boolean(loop) && loop.stopped?.() !== true; } catch { return false; }
-  };
-  /** 朗读范围**热读**：它是行为开关、不是管线参数，改完不该逼人重启。 */
   const speakScopeNow = () => {
     try { return readTuning().speakScope ?? 'off'; } catch { return tuning.speakScope ?? 'off'; }
   };
@@ -945,10 +941,11 @@ async function registerAll(ctx) {
     // 「固定句提示」档（值仍是 notify）里最高频的一句：一组变体轮换，且不与上两次重复（2026-12-04）
     if (scope === 'notify') payload = notifyLine();
     else if (scope === 'reaction') {
-      if (!loopActiveNow()) return;
+      // 2026-12-06 用户定：去掉「陪看循环在跑才出声」的门槛 —— 这一档就是
+      // 「念正文（截 200 字）」，和上游 `say` 的原始行为一致（随时出声）。
       const body = String(text ?? '');
       // 长消息（比如把攻略整篇搬过来）不念正文，改成一句提醒 —— 半自动滑到「固定句提示」，
-      // 但不放弃"陪看时有声"这条线（2026-11-20 用户定）。
+      // 但不放弃"有声"这条线（2026-11-20 用户定）。
       // 「长」加 `【】` 是语音重读标记（2026-11-20 定），气泡里显示为方括号。
       payload = body.length > 200 ? LONG_HINT_LINE : body;
     } else if (scope === 'full') {
@@ -1577,20 +1574,17 @@ async function registerAll(ctx) {
    */
   const PACE_NAME = { calm: '省', normal: '常规', dense: '密', 'game-economic': '游戏' };
   // 2026-12-03 改名：`full` 已经不再"整条念"，叫「全文」会误导；显示名带上点播能力。
+  // 2026-12-06 改名：`reaction` 去掉陪看循环门槛后，它就是「念正文（截 200 字）」。
   const SPEAK_NAME = {
     off: '关',
     notify: '固定句提示',
-    reaction: '陪看即时反应',
+    reaction: '正文（≤200 字）',
     full: '精炼（可指定朗读某轮发言全文）',
   };
-  /** 朗读范围那一行：`reaction` 在循环没跑时不出声，说清楚，别被当成"坏了"。 */
+  /** 朗读范围那一行。 */
   const speakScopeLine = (t) => {
     const scope = t.speakScope ?? 'off';
-    // `reaction` 只在陪看循环在跑时出声；循环没起就完全静默——不说清会被当成"功能坏了"
-    // （2026-11-20 实测：设了 reaction、循环早收工，于是怎么都不出声）。
-    const silentReaction = scope === 'reaction' && !loopActiveNow();
-    return `朗读范围：${SPEAK_NAME[scope] ?? scope}`
-      + (silentReaction ? ' ⚠（陪看循环没在跑，这一档现在不会出声）' : ' ✓');
+    return `朗读范围：${SPEAK_NAME[scope] ?? scope} ✓`;
   };
   let lastCheckAt = (() => { try { return readTuning().checkAt || 0; } catch { return 0; } })();
   const checkWatcher = setInterval(async () => {
