@@ -9905,7 +9905,13 @@ class LiveGlass:
         # 而这件事只能由一个**不在 DSH 进程树里**的进程做 —— 就是这颗窗（detached 起的）。
         # 细节在 `host_restart.py`；这里只放一个入口，点击后由后台线程跑完整条链路。
         right.append({"kind": "hint", "text": "改完插件：点下面重启 DSH", "h": 24})
-        right.append({"kind": "restartbtn", "text": "重启 DSH", "h": 64})
+        _rphase = self._restart_phase()
+        if _rphase in ("queued", "waiting-idle"):
+            right.append({"kind": "restartbtn", "text": "取消重启排队", "mode": "cancel", "h": 64})
+        elif _rphase in ("requested", "killing", "launched"):
+            right.append({"kind": "restartbtn", "text": "重启进行中", "mode": "busy", "h": 64})
+        else:
+            right.append({"kind": "restartbtn", "text": "重启 DSH", "h": 64})
         # 2026-12-06 指路：状态页在 DSH 设置里，这一行是**唯一的反向入口**（不做按钮：
         # 桌面端是 Electron，`start http://…` 可能开成浏览器）。改这句要同步
         # `client.js` 的「在悬浮窗里」清单，`test/settings-refs.test.mjs` 守两边。
@@ -10138,17 +10144,25 @@ class LiveGlass:
                 c.create_text(cw // 2, (y0 + y1) // 2, text=r["text"], anchor="center",
                               fill="#ffffff", font=f11b, tags=("checkbtn", "checkbtnlabel"))
             elif kind == "restartbtn":
-                # 和「检查」同一套尺寸，但描边用暖色：这颗会关掉整个 DSH，不能和普通按钮长得一样
-                bh = 40
-                by0 = (y0 + y1) // 2 - bh // 2
-                bw = min(cw - 48, 260)
-                bx0 = (cw - bw) // 2
-                c.create_polygon(
-                    self._rounded_points(bx0, by0, bx0 + bw, by0 + bh, 14, 8),
-                    fill="#000000", outline="#b9873f", smooth=True,
-                    tags=("restartbtn", "restartbtnbg"))
-                c.create_text(cw // 2, (y0 + y1) // 2, text=r["text"], anchor="center",
-                              fill="#e8c07a", font=f11b, tags=("restartbtn", "restartbtnlabel"))
+                mode = r.get("mode")
+                if mode in ("cancel", "busy"):
+                    # 排队中只留一行灰字：不再画那颗"会关掉 DSH"的暖色按钮，
+                    # 但点击区还在（命中按行 y，不靠 item）。
+                    c.create_text(cw // 2, (y0 + y1) // 2, text=r["text"], anchor="center",
+                                  fill=("#7a8699" if mode == "cancel" else "#5b6678"),
+                                  font=f11b, tags=("restartbtn", "restartbtnlabel"))
+                else:
+                    # 和「检查」同一套尺寸，但描边用暖色：这颗会关掉整个 DSH，不能和普通按钮长得一样
+                    bh = 40
+                    by0 = (y0 + y1) // 2 - bh // 2
+                    bw = min(cw - 48, 260)
+                    bx0 = (cw - bw) // 2
+                    c.create_polygon(
+                        self._rounded_points(bx0, by0, bx0 + bw, by0 + bh, 14, 8),
+                        fill="#000000", outline="#b9873f", smooth=True,
+                        tags=("restartbtn", "restartbtnbg"))
+                    c.create_text(cw // 2, (y0 + y1) // 2, text=r["text"], anchor="center",
+                                  fill="#e8c07a", font=f11b, tags=("restartbtn", "restartbtnlabel"))
             elif kind == "setting":
                 _key, label, _options, names, _default = r["row"][:5]
                 hints = r["row"][5] if len(r["row"]) > 5 else None
@@ -10242,7 +10256,13 @@ class LiveGlass:
             elif r["kind"] == "checkbtn":
                 self._settings_check()
             elif r["kind"] == "restartbtn":
-                self._settings_restart_dsh()
+                mode = r.get("mode")
+                if mode == "cancel":
+                    self._settings_cancel_restart()
+                elif mode == "busy":
+                    append_notice("重启 DSH：已经在进行中，不能取消")
+                else:
+                    self._settings_restart_dsh()
             elif r["kind"] == "setting":
                 self._settings_cycle(r)
             return
@@ -10416,22 +10436,66 @@ class LiveGlass:
         if os.environ.get("DSH_SEE_SET_DEBUG") == "1":
             print("[settings] check requested", flush=True)
 
+    def _restart_phase(self) -> str:
+        """`restart.json` 的相位；文件不在 / 读坏了都当 none。"""
+        try:
+            it = json.loads((cache_dir() / "restart.json").read_text(encoding="utf-8-sig"))
+            return str(it.get("phase") or "none") if isinstance(it, dict) else "none"
+        except Exception:
+            return "none"
+
+    def _settings_cancel_restart(self) -> None:
+        """取消还没动进程的重启：写 `cancelled`，等待线程下一次检查就会退出。"""
+        phase = self._restart_phase()
+        if phase not in ("queued", "waiting-idle"):
+            append_notice("重启 DSH：已经在进行中，不能取消")
+            return
+        try:
+            import host_restart
+            path = cache_dir() / "restart.json"
+            it = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(it, dict):
+                it = {}
+            it.update({"phase": "cancelled", "cancelledAt": int(time.time() * 1000),
+                       "reason": "用户取消"})
+            host_restart.write_json(path, it)
+        except Exception as e:
+            append_notice(f"重启 DSH：取消失败（{e}）")
+            return
+        append_notice("重启 DSH：已取消排队")
+        try:
+            self._settings_paint()
+        except Exception:
+            pass
+
     def _settings_restart_dsh(self) -> None:
-        """重启 DSH 的入口：防连点、收起卡片、起后台线程；编排全在 `host_restart.py`。
+        """重启 DSH 的入口：防连点、起后台线程；编排全在 `host_restart.py`。
 
         **为什么窗口能做这件事**：它是 `detached: true` 起的（`src/window.js`），
         不在 DSH 进程树里 —— 宿主重启它还在，所以它杀得掉、也拉得起来。
+
+        **不关卡片**（2026-12-06）：点完按钮就地变成「取消重启排队」，用户才有地方
+        反悔；关掉卡片等于把唯一的取消入口一起关掉。
         """
         if getattr(self, "_restart_running", False):
             append_notice("重启 DSH：已经在重启中，别连点")
             return
         self._restart_running = True
+        # 先写一条 queued：卡片重绘时按钮才能读成「取消重启排队」。
+        # `perform_restart` 随后把它改写成 requested（窗按钮没有 session，不继承）。
         try:
-            self._close_settings()
+            import host_restart
+            host_restart.write_json(cache_dir() / "restart.json", {
+                "v": 1, "at": int(time.time() * 1000), "by": "window", "phase": "queued",
+            })
         except Exception:
             pass
         append_notice("重启 DSH：开始了（改完插件要让宿主重新组合，这条只能由窗发起）")
         threading.Thread(target=self._restart_worker, name="dsh-restart", daemon=True).start()
+        try:
+            self._settings_paint()
+        except Exception:
+            pass
 
     def _restart_queue_notice(self, sid: str, bound: str) -> str:
         """排上重启时那条系统提示：谁排的、是不是本会话、回执进谁（2026-12-04 用户要求）。
@@ -10587,8 +10651,11 @@ class LiveGlass:
                 wait_idle=True, wait_idle_sec=None, back_timeout=120, by=by,
                 notify=append_notice, log=_log, speak=lambda: self._say_restart_cue(cue))
             if not res.get("ok"):
-                append_notice("重启 DSH 没成：" + str(res.get("reason") or res.get("phase") or "未知原因")
-                              + "（细节见 ~/.dsh/see-now/restart.log）")
+                if res.get("phase") == "cancelled":
+                    append_notice("重启 DSH：已取消排队")
+                else:
+                    append_notice("重启 DSH 没成：" + str(res.get("reason") or res.get("phase") or "未知原因")
+                                  + "（细节见 ~/.dsh/see-now/restart.log）")
         except Exception as e:
             _log(f"worker 出错：{e}")
             append_notice(f"重启 DSH 出错：{e}（细节见 ~/.dsh/see-now/restart.log）")
@@ -12249,7 +12316,68 @@ class LiveGlass:
 
     # ---- 关闭 / 隐藏 ----
 
+    def _show_restart_close_confirm(self) -> None:
+        """排队重启时关窗：先问一句（2026-12-06 用户要求）。
+
+        文案逐字保留：关窗会杀掉等待线程；重新开窗后由启动接管继续。
+        只在 `queued` / `waiting-idle` 时弹；已经在动进程的相位不弹（拦不住）。
+        """
+        w, h = 520, 210
+        x, y = place_dialog(self._x, self._y, self._geo.width, self._geo.height,
+                            w, h, (self._vx, self._vy, self._vw, self._vh))
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
+        self._dialogs_topmost(win)
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        c = tk.Canvas(win, bg=KEY, highlightthickness=0, bd=0, width=w, height=h)
+        c.pack()
+        c.create_polygon(self._rounded_points(0, 0, w, h, 16, 6),
+                         fill="#0f1319", outline="#2a3546", smooth=True)
+        c.create_text(24, 22, text="关窗前确认", anchor="nw",
+                      fill="#e6eef8", font=self.fonts.spec(14, True))
+        body = ("已经通过悬浮窗排队重启dsh，关窗后需要重新开窗才能继续自动重启dsh，"
+                "是否确认关闭？")
+        c.create_text(24, 58, anchor="nw", fill="#9fb0c8",
+                      font=self.fonts.spec(10), width=w - 48, text=body)
+        bw, bh, by = 78, 32, h - 52
+        no = (w - 24 - bw, by, w - 24, by + bh)
+        yes = (no[0] - bw - 10, by, no[0] - 10, by + bh)
+        for (bx0, b0, bx1, b1), label, tag in (((yes, "关闭", "rcyes"), (no, "取消", "rcno"))):
+            c.create_polygon(self._rounded_points(bx0, b0, bx1, b1, 14, 5),
+                             fill=("#17324f" if tag == "rcyes" else "#000000"),
+                             outline=(BTN_EDGE_ON if tag == "rcyes" else BTN_EDGE),
+                             smooth=True, tags=(tag,))
+            c.create_text((bx0 + bx1) / 2, (b0 + b1) / 2, text=label, anchor="center",
+                          fill="#ffffff", font=self.fonts.spec(11, True), tags=(tag,))
+
+        def done(close: bool) -> None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+            if close:
+                # 防递归：_close 再跑一遍时会看到这个标志，跳过确认直接走关闭流程。
+                self._close_confirmed = True
+                self.root.after(0, self._close)
+
+        c.tag_bind("rcyes", "<Button-1>", lambda _e: done(True))
+        c.tag_bind("rcno", "<Button-1>", lambda _e: done(False))
+
     def _close(self, _e=None):
+        # 排队重启中关窗：先确认（2026-12-06 用户要求）。确认后 `_close_confirmed`
+        # 为真，再进来时跳过这一问，直接走原关闭流程。
+        if not getattr(self, "_close_confirmed", False):
+            try:
+                if self._restart_phase() in ("queued", "waiting-idle"):
+                    self._show_restart_close_confirm()
+                    return "break"
+            except Exception:
+                pass
         # 预览窗 / 设置卡都是独立 Toplevel：主窗关掉时必须一起走，否则留一张图/一块面板挂在桌面上
         self._close_viewer()
         self._close_settings()

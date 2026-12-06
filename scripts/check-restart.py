@@ -187,6 +187,15 @@ def main() -> int:
         check("接线：旧的笼统文案已经不在", "收到会话里的调度请求" not in wsrc)
         check("接线：窗启动时接管 waiting-idle（关窗再开不丢排队）",
               'str(it0.get("phase")) == "waiting-idle"' in wsrc and 'it0["phase"] = "queued"' in wsrc)
+        hrsrc = (ROOT / "examples" / "floating-chat" / "host_restart.py").read_text(encoding="utf-8")
+        check("接线：取消按钮文案在窗里", "取消重启排队" in wsrc)
+        check("接线：窗按钮先写 queued", '"phase": "queued"' in wsrc)
+        check("接线：取消写 cancelled", '"phase": "cancelled"' in wsrc)
+        check("接线：等待循环检查取消", "restart_cancelled(see)" in hrsrc)
+        check("接线：killing 前复查取消", hrsrc.count("restart_cancelled(see)") >= 2)
+        check("接线：排队中关窗先确认",
+              "是否确认关闭？" in wsrc and "_show_restart_close_confirm" in wsrc)
+        check("接线：确认后不递归", "_close_confirmed" in wsrc)
 
         # --- 1：正常一轮（+ 窗口活下来 + 环境干净） ---------------------------
         old = start_fake(tmp, "1")

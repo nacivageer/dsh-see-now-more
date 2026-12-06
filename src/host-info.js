@@ -164,6 +164,7 @@ export function restartLine(restart) {
   if (phase === 'queued') return '已排队（等这一轮跑完，由悬浮窗执行）';
   if (phase === 'waiting-idle') return '在等空闲（有回合在跑）';
   if (phase === 'requested' || phase === 'killing' || phase === 'launched') return `进行中（${phase}）`;
+  if (phase === 'cancelled') return '上次：已取消';
   if (phase === 'done') {
     const old = Number(restart.oldHostPid);
     const from = Number.isInteger(old) && old > 0 ? String(old) : '?';

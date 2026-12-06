@@ -167,10 +167,11 @@ test('queued 不能被当成"重启正在进行"：宿主启动时不能凭它�
   }
 });
 
-test('restartLine：status 里那行的四种形状', () => {
+test('restartLine：status 里各相位的形状', () => {
   assert.equal(restartLine(null), null);
   assert.match(restartLine({ phase: 'queued' }), /已排队/);
   assert.match(restartLine({ phase: 'waiting-idle' }), /等空闲/);
+  assert.equal(restartLine({ phase: 'cancelled' }), '上次：已取消');
   assert.equal(restartLine({
     phase: 'done', oldHostPid: 111, newHostPid: 222, newVersion: '0.1.1-more.39', elapsedMs: 14011,
   }), '上次：v0.1.1-more.39（宿主 111 → 222，14 秒）');

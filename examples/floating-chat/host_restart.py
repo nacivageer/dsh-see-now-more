@@ -87,6 +87,15 @@ def write_json(path: Path, value: dict) -> None:
     os.replace(tmp, path)
 
 
+def restart_cancelled(see: Path) -> bool:
+    """用户是否在窗里点了「取消重启排队」。读不到 / 坏文件都当没取消。"""
+    try:
+        it = read_json(see / RESTART_FILE) or {}
+        return isinstance(it, dict) and str(it.get("phase")) == "cancelled"
+    except Exception:
+        return False
+
+
 def now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -618,6 +627,11 @@ def perform_restart(
         deadline = None if not wait_idle_sec else t0 + float(wait_idle_sec)
         last_note = t0
         while running_turns(see):
+            if restart_cancelled(see):
+                intent.update({"phase": "cancelled", "cancelledAt": now_ms(), "reason": "用户取消"})
+                write_json(see / RESTART_FILE, intent)
+                say("重启 DSH：排队已取消")
+                return {"ok": False, "phase": "cancelled", "reason": "user-cancelled", "plan": p}
             if not pid_alive(int(app_pid)):
                 intent.update({"phase": "failed", "failedAt": now_ms(), "reason": "DSH 已经不在了（崩溃？）"})
                 write_json(see / RESTART_FILE, intent)
@@ -648,6 +662,13 @@ def perform_restart(
 
     # 2) 关掉旧进程。**按 pid 杀，不用 /T**：窗口自己在这棵树里，/T 会把自己也带走
     #    （见 kill_pid 的注释）。先 Electron 主进程，Host 会跟着 IPC 断开优雅退出。
+    # **killing 前再查一次取消**：等待循环的最后一拍之后、动手之前，用户仍可能点取消；
+    # 不复查的话会出现「按钮说已取消，进程还是被杀了」。
+    if restart_cancelled(see):
+        intent.update({"phase": "cancelled", "cancelledAt": now_ms(), "reason": "用户取消"})
+        write_json(see / RESTART_FILE, intent)
+        say("重启 DSH：排队已取消")
+        return {"ok": False, "phase": "cancelled", "reason": "user-cancelled", "plan": p}
     intent.update({"phase": "killing", "killAt": now_ms()})
     write_json(see / RESTART_FILE, intent)
     say("重启 DSH：关掉旧进程…")
