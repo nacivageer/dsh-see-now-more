@@ -1254,9 +1254,20 @@ class LiveGlass:
             # 调试入口：自动弹设置卡（验收「卡会不会被主窗盖住」用，同 DSH_SEE_BIND_OPEN）
             self.root.after(1500, self._open_settings)
         if os.environ.get("DSH_SEE_INPUT_FOCUS") == "1":
-            # 调试入口：开窗即聚焦主输入框，用来验「聚焦往下展开 + 白框线」
-            #（注入的鼠标点不进来，只能这样；2026-12-06）
-            self.root.after(1600, self._focus_input)
+            # 调试入口：开窗即聚焦主输入框，用来验「聚焦往下展开 + 白框线 + 折行」
+            #（注入的鼠标点不进来，只能这样；2026-12-06）。
+            # 配 DSH_SEE_INPUT_TEXT 可以灌一段测试文字，验折行 / 光标落点。
+            def _dbg_focus_input():
+                self._focus_input()
+                txt = os.environ.get("DSH_SEE_INPUT_TEXT")
+                if txt:
+                    try:
+                        self._entry.insert(0, txt)
+                        self._entry.icursor("end")
+                    except Exception:
+                        pass
+                    self._render_input()
+            self.root.after(1600, _dbg_focus_input)
         if os.environ.get("DSH_SEE_DELETE_OPEN") == "1":
             # 调试入口：直接弹「删除这组会话记录」确认卡 —— 验收排版用
             # （150% 缩放下正文压住复选框那次，2026-11-27）
@@ -2442,6 +2453,7 @@ class LiveGlass:
         if not text:
             self._input_shift = 0
             self._input_start = 0
+            self._input_wrap_state = None
             self._img_refs = {}          # 草稿清空 = 图片标记作废
             if not focused:
                 # 占位文案也必须截断：窄窗时它会穿过「发送」按钮（2026-11-06 实报）。
@@ -2466,9 +2478,86 @@ class LiveGlass:
         if TRACE:
             print(f"[trace] input view n={len(text)} ins={ins} start={start} end={end}",
                   flush=True)
+        # 展开态：不用横向滚动的那套视图，而是**折行**（2026-12-06 用户要求：
+        # 学 B 站弹幕输入框 —— 第一行放不下的字要落到第二行）。
+        if getattr(self._geo, "input_extra", 0):
+            self._input_shift = 0
+            self._draw_input_wrapped(c, x, y0, font, text, ins, maxw, focused)
+            self.text.refresh()
+            return
+        self._input_wrap_state = None
         self._input_shift = start
         self._draw_input_text(c, x, cy, font, text[start:end], start, focused)
         self.text.refresh()
+
+    def _input_wrap(self, font, text, maxw):
+        """按宽度把一段文字折成多行（展开态用）。"""
+        lines, cur, w = [], "", 0.0
+        for ch in text:
+            cw = self._char_w(font, ch)
+            if cur and w + cw > maxw:
+                lines.append(cur)
+                cur, w = ch, cw
+            else:
+                cur += ch
+                w += cw
+        lines.append(cur)
+        return lines
+
+    def _draw_input_wrapped(self, c, x, y0, font, text, ins, maxw, focused) -> None:
+        """展开态的画法：折行、从顶部往下排；行数放不下就往上滚，光标那一行始终可见。
+
+        选中高亮按行拆开画（和单行那套同一个色值）；`_input_wrap_state` 留给
+        `_input_index_at` 把点击换算回字符索引 —— 折行以后光看 x 已经不够了。
+        """
+        lines = self._input_wrap(font, text, maxw)
+        ls = font.metrics("linespace")
+        top = y0 + 27
+        bottom = self._geo.input_shape[3] - 14
+        room = max(1, int((bottom - top) // ls) + 1)
+        line_i, col, acc = 0, 0, 0
+        for i, ln in enumerate(lines):
+            if ins <= acc + len(ln):
+                line_i, col = i, ins - acc
+                break
+            acc += len(ln)
+        first = max(0, line_i - room + 1)
+        self._input_wrap_state = {"lines": lines, "first": first, "x": x,
+                                  "top": top, "ls": ls}
+        sel = getattr(self, "_sel", None)
+        base = 0
+        for i, ln in enumerate(lines):
+            if i < first:
+                base += len(ln)
+                continue
+            if i >= first + room:
+                break
+            ly = top + (i - first) * ls
+            a = b = -1
+            if sel:
+                a = max(0, min(len(ln), sel[0] - base))
+                b = max(0, min(len(ln), sel[1] - base))
+            if b > a:
+                xs = x + sum(self._char_w(font, ch) for ch in ln[:a])
+                xe = xs + sum(self._char_w(font, ch) for ch in ln[a:b])
+                c.create_rectangle(xs - 1, ly - 11, xe + 1, ly + 11, fill="#0a64c8",
+                                   outline="", tags=("inputtext", "chrome"))
+                if a:
+                    self.text.draw(x, ly, ln[:a], anchor="w", fill="#eef6ff", size=11,
+                                   tags=("inputtext", "inputzone", "chrome"))
+                self.text.draw(xs, ly, ln[a:b], anchor="w", fill="#ffffff", size=11,
+                               tags=("inputtext", "inputzone", "chrome"))
+                if b < len(ln):
+                    self.text.draw(xe, ly, ln[b:], anchor="w", fill="#eef6ff", size=11,
+                                   tags=("inputtext", "inputzone", "chrome"))
+            else:
+                self.text.draw(x, ly, ln, anchor="w", fill="#eef6ff", size=11,
+                               tags=("inputtext", "inputzone", "chrome"))
+            base += len(ln)
+        if focused:
+            ly = top + (line_i - first) * ls
+            cx = x + sum(self._char_w(font, ch) for ch in lines[line_i][:col])
+            self._caret_item(c, cx + 1, ly)
 
     def _input_view(self, font, text, ins, maxw):
         """长文本的可见区间 [start, end)：光标在视野里就不动，出界才滚。
@@ -2660,10 +2749,26 @@ class LiveGlass:
             pass
         return None
 
-    def _input_index_at(self, x):
-        """画布 x → 文本里的字符索引（和绘制同一套字宽、同一段可见区间）。"""
+    def _input_index_at(self, x, y=None):
+        """画布 (x, y) → 文本里的字符索引（和绘制同一套字宽、同一段可见区间）。
+
+        展开态是折行的：先用 y 定行，再用 x 定这一行里的第几个字（2026-12-06）。
+        """
         text = self._entry.get() if self._entry is not None else ""
         f = self.fonts.get(11)
+        st = getattr(self, "_input_wrap_state", None)
+        if y is not None and st and getattr(self._geo, "input_extra", 0):
+            lines, first = st["lines"], st["first"]
+            base_x, top, ls = st["x"], st["top"], st["ls"]
+            li = max(0, min(len(lines) - 1, int((y - top) // ls) + first))
+            before = sum(len(l2) for l2 in lines[:li])
+            acc = 0.0
+            for i, ch in enumerate(lines[li]):
+                w = self._char_w(f, ch)
+                if base_x + acc + w / 2 > x:
+                    return before + i
+                acc += w
+            return before + len(lines[li])
         x0, _y0, _x1, _y1, _r = self._geo.input_shape
         base = getattr(self, "_input_text_x", None) or (x0 + 84)
         shift = getattr(self, "_input_shift", 0)
@@ -2698,11 +2803,11 @@ class LiveGlass:
                 return "break"
         self._focus_input(e)
 
-    def _input_select_to(self, x):
+    def _input_select_to(self, x, y=None):
         anchor = getattr(self, "_sel_anchor", None)
         if anchor is None:
             return
-        idx = self._input_index_at(x)
+        idx = self._input_index_at(x, y)
         self._sel_cur = idx
         self._sel = None if idx == anchor else (min(idx, anchor), max(idx, anchor))
         try:
@@ -2717,7 +2822,7 @@ class LiveGlass:
         except Exception:
             pass
         if _e is not None and hasattr(_e, "x"):
-            idx = self._input_index_at(_e.x)
+            idx = self._input_index_at(_e.x, getattr(_e, "y", None))
             self._sel_anchor = idx
             self._sel_cur = idx
             self._sel = None
@@ -12757,7 +12862,7 @@ class LiveGlass:
                     pass
             return
         if getattr(self, "_sel_drag", False):
-            self._input_select_to(e.x)
+            self._input_select_to(e.x, getattr(e, "y", None))
             return
         if self._resize:
             mode, sx, sy, x0, y0, w0, h0 = self._resize
