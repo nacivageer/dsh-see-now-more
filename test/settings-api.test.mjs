@@ -1,14 +1,14 @@
 /**
- * 设置页的只读状态接口（2026-12-06）。
+ * 设置页的两条接口（2026-12-06）。
  *
  * 为什么测：
- * 1. 这条路由是「有 webServer 才挂」：没有 Web 载体的宿主必须安静跳过。
- * 2. **只读也要过信任栅栏** —— 前缀比内核 `/api` 长，不经过内核准入；
- *    不测的话，哪天副刊掉 `rejectionFor` 也没人发现（配置值里有会话 id 与窗口状态）。
- * 3. 页面依赖返回形状：`values` / `defaults` / `warnings` / `window` / `deps` 缺一项，
- *    前端就是空白或报错。
+ * 1. 路由是「有 webServer 才挂」：没有 Web 载体的宿主必须安静跳过。
+ * 2. **只读与只写都要过信任栅栏** —— 前缀比内核 `/api` 长，不经过内核准入。
+ * 3. 页面依赖返回形状：`values` / `defaults` / `warnings` / `window` / `deps` / `bundles`
+ *    缺一项，前端就是空白或报错。
+ * 4. `/config` 收的是**档位选择**，键名由 Host 展开 —— 页面不能直接提交任意键。
  *
- * `readTuning()` 走 `DSH_HOME`，所以每个用例用独立的临时目录，不碰真配置。
+ * `readTuning()` / `writeTuning()` 走 `DSH_HOME`，所以每个用例用独立的临时目录。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +21,7 @@ import {
   registerSettingsRoute,
   ROUTE_PREFIX,
   STATUS_PATH,
+  CONFIG_PATH,
 } from '../src/settings-api.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -29,7 +30,6 @@ const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 /** 收集路由的假上下文；`hasWeb:false` 模拟没有 Web 载体的宿主。 */
 function fakeCtx({ hasWeb = true } = {}) {
   const routes = [];
-  // `connection` 只在请求时才取，这里给它一个永远放行的空对象
   return {
     routes,
     inject(deps, cb) {
@@ -56,7 +56,7 @@ function fakeResponse() {
   };
 }
 
-/** 假 request：默认一个来自 loopback 的 GET。 */
+/** 假 request：默认一个来自 loopback 的 GET；`body` 给 POST 用。 */
 function fakeRequest({
   method = 'GET',
   url = STATUS_PATH,
@@ -64,22 +64,31 @@ function fakeRequest({
   origin,
   referer,
   site,
+  body,
 } = {}) {
   const headers = { host };
   if (origin !== undefined) headers.origin = origin;
   if (referer !== undefined) headers.referer = referer;
   if (site !== undefined) headers['sec-fetch-site'] = site;
-  return { method, url, headers };
+  const buf = body === undefined ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+  return {
+    method,
+    url,
+    headers,
+    async *[Symbol.asyncIterator]() {
+      if (buf) yield buf;
+    },
+  };
 }
 
 /** 每个用例一个临时 DSH_HOME；有内容就写一份 see-now.json。 */
-function withHome(raw, fn) {
+async function withHome(raw, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'see-now-settings-'));
   const old = process.env.DSH_HOME;
   process.env.DSH_HOME = dir;
   try {
     if (raw !== undefined) writeFileSync(join(dir, 'see-now.json'), JSON.stringify(raw), 'utf8');
-    return fn(dir);
+    return await fn(dir);
   } finally {
     if (old === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = old;
@@ -97,57 +106,54 @@ const EXTRAS = () => ({
   },
 });
 
-function call(handle, req = fakeRequest(), connection = {}) {
+async function call(handle, req = fakeRequest(), connection = {}) {
   const res = fakeResponse();
-  const out = handle(req, res, connection);
-  return { res, out };
+  await handle(req, res, connection);
+  return res;
 }
 
-test('挂路由：有 webServer 时注册 status 一条；没有时安静跳过', () => {
+test('挂路由：status 与 config 各一条；没有 webServer 时安静跳过', () => {
   const ctx = fakeCtx();
   registerSettingsRoute(ctx, { log: () => {}, extras: EXTRAS });
-  assert.equal(ctx.routes.length, 1);
-  assert.equal(ctx.routes[0].kind, 'exact');
-  assert.equal(ctx.routes[0].path, STATUS_PATH);
+  assert.deepEqual(ctx.routes.map((r) => r.path).sort(), [CONFIG_PATH, STATUS_PATH].sort());
   assert.equal(STATUS_PATH, `${ROUTE_PREFIX}/status`);
+  assert.equal(CONFIG_PATH, `${ROUTE_PREFIX}/config`);
 
   const bare = fakeCtx({ hasWeb: false });
   assert.doesNotThrow(() => registerSettingsRoute(bare, { log: () => {} }));
   assert.equal(bare.routes.length, 0);
 });
 
-test('GET status：返回规范化值、默认值与警告', () => {
-  withHome({ maxAutonomousWakes: 24, defaultPace: 'calm', unknownKey: 1 }, () => {
+test('GET status：规范化值、默认值、警告、档位快照', async () => {
+  await withHome({ maxAutonomousWakes: 24, imageTrigger: 300, imageKeep: 100 }, async () => {
     const handle = createSettingsApi({ extras: EXTRAS });
-    const { res } = call(handle);
+    const res = await call(handle);
     assert.equal(res.status, 200);
     const body = JSON.parse(res.body);
     assert.equal(body.ok, true);
     assert.equal(body.version, pkg.version);
     assert.match(body.path, /see-now\.json$/);
     assert.equal(body.exists, true);
-    // 用户写的值
     assert.equal(body.values.maxAutonomousWakes, 24);
-    assert.equal(body.values.defaultPace, 'calm');
-    // 派生值也在
     assert.equal(body.values.idleStopMs, body.values.idleStopMin * 60_000);
-    // 默认值
     assert.equal(body.defaults.maxAutonomousWakes, 8);
     assert.equal(body.defaults.listen.silence, 0.35);
-    // 没写过的键退回默认，且 unknownKey 不出现（不是白名单，只是不在 readTuning 里）
-    assert.equal(body.values.imageTrigger, 300);
-    assert.equal('unknownKey' in body.values, false);
-    // 扩展信息原样带回
     assert.deepEqual(body.window, EXTRAS().window);
     assert.equal(body.deps.ffmpeg.ok, true);
+
+    // 档位快照：current 落在 light，选项列表齐全
+    const offload = body.bundles.find((b) => b.id === 'offload');
+    assert.equal(offload.value, 'light');
+    assert.deepEqual(offload.options.map((o) => o.value), ['off', 'light', 'heavy']);
+    const idle = body.bundles.find((b) => b.id === 'idle');
+    assert.equal(idle.value, 'on', '默认 idleCaptureMin=5 应落在「开」');
   });
 });
 
-test('GET status：文件不存在时 exists=false，值全是默认', () => {
-  withHome(undefined, () => {
+test('GET status：文件不存在时 exists=false，值全是默认', async () => {
+  await withHome(undefined, async () => {
     const handle = createSettingsApi({ extras: EXTRAS });
-    const { res } = call(handle);
-    const body = JSON.parse(res.body);
+    const body = JSON.parse((await call(handle)).body);
     assert.equal(body.ok, true);
     assert.equal(body.exists, false);
     assert.equal(body.values.enabled, true);
@@ -155,58 +161,112 @@ test('GET status：文件不存在时 exists=false，值全是默认', () => {
   });
 });
 
-test('非法值产生 warning，原样带给页面（不阻塞读取）', () => {
-  withHome({ maxAutonomousWakes: 'lots' }, () => {
+test('非法值产生 warning，原样带给页面（不阻塞读取）', async () => {
+  await withHome({ maxAutonomousWakes: 'lots' }, async () => {
     const handle = createSettingsApi({ extras: EXTRAS });
-    const body = JSON.parse(call(handle).res.body);
+    const body = JSON.parse((await call(handle)).body);
     assert.equal(body.ok, true);
     assert.equal(body.values.maxAutonomousWakes, 8);
     assert.ok(body.warnings.some((w) => w.includes('maxAutonomousWakes')));
   });
 });
 
-test('只支持 GET：POST 回 405，未知路径回 404', () => {
-  withHome(undefined, () => {
+test('方法限制：status 只 GET、config 只 POST，未知路径 404', async () => {
+  await withHome(undefined, async () => {
     const handle = createSettingsApi({ extras: EXTRAS });
-    const post = call(handle, fakeRequest({ method: 'POST' }));
-    assert.equal(post.res.status, 405);
-    assert.equal(JSON.parse(post.res.body).ok, false);
-
-    const missing = call(handle, fakeRequest({ url: `${ROUTE_PREFIX}/config` }));
-    assert.equal(missing.res.status, 404);
+    assert.equal((await call(handle, fakeRequest({ method: 'POST' }))).status, 405);
+    assert.equal((await call(handle, fakeRequest({ method: 'GET', url: CONFIG_PATH }))).status, 405);
+    assert.equal((await call(handle, fakeRequest({ url: `${ROUTE_PREFIX}/nope` }))).status, 404);
   });
 });
 
-test('信任栅栏：非 loopback Host、跨站、异源 Origin 都拒', () => {
-  withHome(undefined, () => {
+test('信任栅栏：非 loopback Host、跨站、异源 Origin 都拒（两条路由都过）', async () => {
+  await withHome(undefined, async () => {
     const handle = createSettingsApi({ extras: EXTRAS });
-
-    const evilHost = call(handle, fakeRequest({ host: 'evil.example' }));
-    assert.equal(evilHost.res.status, 403);
-
-    const crossSite = call(handle, fakeRequest({ site: 'cross-site' }));
-    assert.equal(crossSite.res.status, 403);
-
-    const badOrigin = call(handle, fakeRequest({ origin: 'http://evil.example' }));
-    assert.equal(badOrigin.res.status, 403);
-
-    // 同源 Origin 放行
-    const same = call(handle, fakeRequest({ origin: 'http://127.0.0.1:52682' }));
-    assert.equal(same.res.status, 200);
+    const cases = [
+      fakeRequest({ host: 'evil.example' }),
+      fakeRequest({ site: 'cross-site' }),
+      fakeRequest({ origin: 'http://evil.example' }),
+      fakeRequest({ method: 'POST', url: CONFIG_PATH, host: 'evil.example', body: { selection: { idle: 'off' } } }),
+    ];
+    for (const req of cases) {
+      assert.equal((await call(handle, req)).status, 403, JSON.stringify(req.headers));
+    }
+    assert.equal((await call(handle, fakeRequest({ origin: 'http://127.0.0.1:52682' }))).status, 200);
   });
 });
 
-test('extras 抛错不影响 status：200，窗口与依赖为 null', () => {
-  withHome(undefined, () => {
+test('extras 抛错不影响 status：200，窗口与依赖为 null', async () => {
+  await withHome(undefined, async () => {
     const handle = createSettingsApi({
       extras: () => { throw new Error('boom'); },
       logger: { info() {} },
     });
-    const { res } = call(handle);
-    assert.equal(res.status, 200);
-    const body = JSON.parse(res.body);
+    const body = JSON.parse((await call(handle)).body);
     assert.equal(body.ok, true);
     assert.equal(body.window, null);
     assert.equal(body.deps, null);
+  });
+});
+
+test('POST config：改省图力度 → 落盘、回读、档位跟着变', async () => {
+  await withHome({ imageTrigger: 300, imageKeep: 100, defaultPace: 'calm' }, async (dir) => {
+    const handle = createSettingsApi({ extras: EXTRAS });
+    const res = await call(handle, fakeRequest({
+      method: 'POST',
+      url: CONFIG_PATH,
+      body: { selection: { offload: 'heavy' } },
+    }));
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.ok, true);
+    assert.equal(body.values.imageTrigger, 150);
+    assert.equal(body.values.imageKeep, 50);
+    // 只写提交的组：别的键原样保留
+    assert.equal(body.values.defaultPace, 'calm');
+    // 档位跟着变
+    assert.equal(body.bundles.find((b) => b.id === 'offload').value, 'heavy');
+    // 真的落盘了
+    const disk = JSON.parse(readFileSync(join(dir, 'see-now.json'), 'utf8'));
+    assert.equal(disk.imageTrigger, 150);
+    assert.equal(disk.imageKeep, 50);
+    assert.equal(disk.defaultPace, 'calm');
+  });
+});
+
+test('POST config：闲置自动闭眼 关 → idleCaptureMin=0', async () => {
+  await withHome({ idleCaptureMin: 5 }, async () => {
+    const handle = createSettingsApi({ extras: EXTRAS });
+    const body = JSON.parse((await call(handle, fakeRequest({
+      method: 'POST',
+      url: CONFIG_PATH,
+      body: { selection: { idle: 'off' } },
+    }))).body);
+    assert.equal(body.ok, true);
+    assert.equal(body.values.idleCaptureMin, 0);
+    assert.equal(body.bundles.find((b) => b.id === 'idle').value, 'off');
+  });
+});
+
+test('POST config：缺少 selection / 空档位 → 400', async () => {
+  await withHome(undefined, async () => {
+    const handle = createSettingsApi({ extras: EXTRAS });
+    const missing = await call(handle, fakeRequest({ method: 'POST', url: CONFIG_PATH, body: {} }));
+    assert.equal(missing.status, 400);
+    const empty = await call(handle, fakeRequest({
+      method: 'POST',
+      url: CONFIG_PATH,
+      body: { selection: { nope: 'x' } },
+    }));
+    assert.equal(empty.status, 400);
+  });
+});
+
+test('POST config：坏 JSON 回 400 而不是断连接', async () => {
+  await withHome(undefined, async () => {
+    const handle = createSettingsApi({ extras: EXTRAS });
+    const res = await call(handle, fakeRequest({ method: 'POST', url: CONFIG_PATH, body: '{oops' }));
+    assert.equal(res.status, 400);
+    assert.match(JSON.parse(res.body).rejected[0], /不是合法 JSON/);
   });
 });

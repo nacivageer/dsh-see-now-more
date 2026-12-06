@@ -1,27 +1,27 @@
 /**
- * 设置页背后的**只读**状态接口。
+ * 设置页背后的两条接口（2026-12-06）。
  *
- *   GET /api/see-now-more/status   当前生效的值、默认值、文件路径、校验警告、窗口与依赖
+ *   GET  /api/see-now-more/status   当前值、默认值、路径、警告、窗口与依赖、档位
+ *   POST /api/see-now-more/config   提交档位展开后的键（白名单三个，见 `writeTuning`）
  *
- * ## 为什么只有一条、为什么只读
+ * ## 为什么能写、写什么
  *
- * 2026-12-06 改向（见 `docs/tasks/dsh-settings-page.md`）：`see-now.json` 里那些
- * 阈值 / 门槛是**开发者调参面**，不是给成品用户的设置。把它们做成数字框，等于把
- * 实现细节摊给用户，还凭空多出第二个写者。所以这一版只把状态读出来给页面看；
- * 写回（`writeTuning` / `POST /config`）不做。
+ * 2026-12-06 的第一步是「只读」：`see-now.json` 里大部分阈值是开发者调参面。
+ * 同一天下午只放开两组能说成人话的档位（省图力度、闲置自动闭眼），白名单三个键。
  *
- * ## 为什么拒信也回 200 / 405 / 403
+ * `write-guard` 六问（本地配置文件这一档）：
+ * 1. 改的是**用户自己的本地配置**，不是账号 / 第三方可见状态；
+ * 2. 模型侧没有任何工具能调到这里 —— 只接受浏览器同源 POST（trust 栅栏），
+ *    模型发不出 fetch；
+ * 3. 失败不重试：写失败回 500 / rejected，不猜「应该成功了」；
+ * 4. 范围 = `WRITABLE_KEYS` 三个键，逐条枚举；
+ * 5. 写后回读 `readTuning()` 的完整快照返回，不把「发出了」当「生效了」；
+ * 6. 写前留 `see-now.json.bak`，备份失败就拒写。
  *
- * 只读接口的失败只有三种：方法不对（405）、来源不信任（403 / 503）、服务自己异常（500）。
- * 业务上没有「值被拒」这条路径 —— 没有写，就没有 rejected。
+ * ## 为什么拒写也回 200
  *
- * ## trust 栅栏
- *
- * 前缀 `/api/see-now-more` 比内核的 `/api` 长，请求不经过内核准入。**只读也要过**：
- * 配置值里有会话 id、窗口状态、依赖路径，不该被任意网页读到。
- *
- * 上游同款实现在 `dsh-see-now` 0.2.4 的 `src/settings-api.mjs`（Apache-2.0，见 NOTICE），
- * 这里只保留 status 一条。
+ * 「值越界 / 警告变多」是业务上的拒绝，不是请求格式错误：前端拿到
+ * `{ok:false, rejected:[…]}` 直接把原因显示出来，不用先判 HTTP 状态。
  *
  * @module src/settings-api.mjs
  */
@@ -31,16 +31,24 @@ import { existsSync } from 'node:fs';
 import { rejectionFor } from './settings-trust.js';
 import {
   readTuning,
+  writeTuning,
   TUNING_DEFAULTS,
   LISTEN_DEFAULTS,
   LIFT_DEFAULTS,
 } from './tuning.js';
+import { bundlesSnapshot, expandSelection } from './settings-bundles.mjs';
 
-/** 与 `client.js` 里的 `STATUS_ROUTE` 必须一致。 */
+/** 与 `client.js` 里的 `STATUS_ROUTE` / `CONFIG_ROUTE` 必须一致。 */
 export const ROUTE_PREFIX = '/api/see-now-more';
 
 /** 状态接口的完整路径。 */
 export const STATUS_PATH = `${ROUTE_PREFIX}/status`;
+
+/** 写接口的完整路径。 */
+export const CONFIG_PATH = `${ROUTE_PREFIX}/config`;
+
+/** 面板提交的 JSON 不该有大请求体；给足富余但仍设上限。 */
+const BODY_LIMIT = 32 << 10;
 
 /** 给前端的默认值。派生的 `idleStopMs` 也补上，省得前端自己乘 60000。 */
 function defaultsPayload() {
@@ -67,6 +75,19 @@ function send(res, status, payload) {
   res.end(body);
 }
 
+async function readJson(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > BODY_LIMIT) throw new Error('请求体过大');
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString('utf8').trim();
+  if (text === '') return {};
+  return JSON.parse(text);
+}
+
 /**
  * 造一个请求处理函数。
  *
@@ -84,7 +105,79 @@ export function createSettingsApi({ logger, extras } = {}) {
     }
   }
 
-  return function handle(req, res, connection) {
+  async function handleStatus(res) {
+    const tuning = readTuning();
+    const extra = (() => {
+      try {
+        return extras?.() ?? {};
+      } catch (e) {
+        log(`状态接口取扩展信息失败：${e?.message ?? e}`);
+        return {};
+      }
+    })();
+    const values = valuesOf(tuning);
+    send(res, 200, {
+      ok: true,
+      version: extra.version ?? '',
+      path: tuning.path,
+      exists: existsSync(tuning.path),
+      values,
+      defaults: defaultsPayload(),
+      warnings: tuning.warnings,
+      window: extra.window ?? null,
+      deps: extra.deps ?? null,
+      // 档位：每组的当前档（对不上任何一档 = null）+ 可选项
+      bundles: bundlesSnapshot(values),
+    });
+  }
+
+  async function handleConfig(req, res) {
+    let body;
+    try {
+      body = await readJson(req);
+    } catch (e) {
+      send(res, 400, { ok: false, rejected: [`请求体不是合法 JSON：${e?.message ?? e}`] });
+      return;
+    }
+    /**
+     * 页面提交的是**档位选择**（`{selection:{offload:'heavy', idle:'on'}}`），
+     * 键名由 Host 的 `expandSelection` 展开 —— 页面不碰 `imageTrigger` 这些名字，
+     * 映射表只有一份（`src/settings-bundles.mjs`）。
+     */
+    const selection = body && typeof body === 'object' ? body.selection : undefined;
+    if (selection === undefined) {
+      send(res, 400, { ok: false, rejected: ['缺少 selection'] });
+      return;
+    }
+    const patch = expandSelection(selection);
+    if (!Object.keys(patch).length) {
+      send(res, 400, { ok: false, rejected: ['没有可写的档位'] });
+      return;
+    }
+
+    const result = writeTuning(patch);
+    if (result.ok) log(`see-now: 配置已写回 ${result.path}（${Object.keys(result.values).join(', ')}）`);
+    else log(`see-now: 配置被拒 ${JSON.stringify(result.rejected)}`);
+
+    // 回包给的是**写完之后文件里的完整快照**（照上游）：前端拿它重建草稿时，
+    // 只改 `idleCaptureMin` 不会让 `values.listen` 整段消失。
+    let after = null;
+    try {
+      after = readTuning();
+    } catch { /* 回读失败也要把写的结果报出去 */ }
+    const values = after ? valuesOf(after) : result.values;
+    send(res, 200, {
+      ok: result.ok,
+      path: result.path,
+      values,
+      warnings: result.warnings,
+      rejected: result.rejected,
+      bundles: after ? bundlesSnapshot(values) : undefined,
+      backup: result.backup ?? null,
+    });
+  }
+
+  return async function handle(req, res, connection) {
     // 第一件事永远是过信任栅栏：前缀比内核 `/api` 长，这些请求没经过内核准入。
     const rejection = rejectionFor(req, connection);
     if (rejection !== undefined) {
@@ -101,39 +194,27 @@ export function createSettingsApi({ logger, extras } = {}) {
     }
 
     const method = String(req.method ?? 'GET').toUpperCase();
-    if (pathname !== STATUS_PATH) {
-      send(res, 404, { ok: false, error: `没有这条路由：${pathname}` });
-      return;
-    }
-    if (method !== 'GET' && method !== 'HEAD') {
-      send(res, 405, { ok: false, error: '只支持 GET' });
-      return;
-    }
-
     try {
-      const tuning = readTuning();
-      const extra = (() => {
-        try {
-          return extras?.() ?? {};
-        } catch (e) {
-          log(`状态接口取扩展信息失败：${e?.message ?? e}`);
-          return {};
+      if (pathname === STATUS_PATH) {
+        if (method !== 'GET' && method !== 'HEAD') {
+          send(res, 405, { ok: false, error: '只支持 GET' });
+          return;
         }
-      })();
-      send(res, 200, {
-        ok: true,
-        version: extra.version ?? '',
-        path: tuning.path,
-        exists: existsSync(tuning.path),
-        values: valuesOf(tuning),
-        defaults: defaultsPayload(),
-        warnings: tuning.warnings,
-        window: extra.window ?? null,
-        deps: extra.deps ?? null,
-      });
+        await handleStatus(res);
+        return;
+      }
+      if (pathname === CONFIG_PATH) {
+        if (method !== 'POST') {
+          send(res, 405, { ok: false, error: '只支持 POST' });
+          return;
+        }
+        await handleConfig(req, res);
+        return;
+      }
+      send(res, 404, { ok: false, error: `没有这条路由：${pathname}` });
     } catch (e) {
       // 兜底：任何未预料的异常都要变成一条结构化答复，而不是断掉的连接
-      log(`状态接口异常：${e?.stack ?? e}`);
+      log(`设置接口异常：${e?.stack ?? e}`);
       send(res, 500, { ok: false, error: String(e?.message ?? e) });
     }
   };
@@ -149,7 +230,7 @@ function readConnection(scoped) {
 }
 
 /**
- * 把只读状态路由挂到 Web 载体上（有才挂）。
+ * 把两类路由挂到 Web 载体上（有才挂）。
  *
  * 和 `registerOpenWindowRoute` 同一个姿势：`webServer` 不写进模块级 `inject`，
  * 没有 Web 载体的宿主照样跑工具与窗口。
@@ -162,15 +243,17 @@ export function registerSettingsRoute(ctx, { log = () => {}, extras } = {}) {
     if (typeof ctx?.inject !== 'function') return;
     const handle = createSettingsApi({ logger: ctx?.logger, extras });
     ctx.inject(['webServer'], (scoped) => {
-      scoped.effect(() => scoped.webServer.register({
-        kind: 'exact',
-        path: STATUS_PATH,
-        handler: (request, response) => handle(request, response, readConnection(scoped)),
-      }), `see-now-more: GET ${STATUS_PATH}`);
-      log(`route ${STATUS_PATH} registered`);
+      for (const path of [STATUS_PATH, CONFIG_PATH]) {
+        scoped.effect(() => scoped.webServer.register({
+          kind: 'exact',
+          path,
+          handler: (request, response) => handle(request, response, readConnection(scoped)),
+        }), `see-now-more: ${path}`);
+        log(`route ${path} registered`);
+      }
     });
   } catch (e) {
-    // 状态页是附加能力：挂不上只该少一页设置，不该影响看屏幕
-    log(`状态页接口没挂上：${e?.message ?? e}`);
+    // 设置页是附加能力：挂不上只该少一页设置，不该影响看屏幕
+    log(`设置页接口没挂上：${e?.message ?? e}`);
   }
 }

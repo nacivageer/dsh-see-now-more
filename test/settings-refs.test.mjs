@@ -34,14 +34,19 @@ test('Client 注册 settings.section：id / order / 显示名', () => {
   assert.match(CLIENT, /label: \(\) => 'See Now More'/);
 });
 
-test('状态路由两端一致', () => {
-  const route = CLIENT.match(/const STATUS_ROUTE = '([^']+)'/);
-  assert.ok(route, 'client.js 里找不到 STATUS_ROUTE');
-  assert.equal(route[1], 'api/see-now-more/status');
-  // Host 侧：`ROUTE_PREFIX` + `/status`，且拼出来的就是 client 那条（少一个前导斜杠）
+test('status / config 两条路由两端一致', () => {
+  const status = CLIENT.match(/const STATUS_ROUTE = '([^']+)'/);
+  assert.ok(status, 'client.js 里找不到 STATUS_ROUTE');
+  assert.equal(status[1], 'api/see-now-more/status');
+  const config = CLIENT.match(/const CONFIG_ROUTE = '([^']+)'/);
+  assert.ok(config, 'client.js 里找不到 CONFIG_ROUTE');
+  assert.equal(config[1], 'api/see-now-more/config');
+
   const prefix = API.match(/export const ROUTE_PREFIX = '([^']+)'/);
   assert.ok(prefix, 'settings-api.mjs 里找不到 ROUTE_PREFIX');
-  assert.equal(`${prefix[1]}/status`.replace(/^\//, ''), route[1]);
+  for (const route of [status[1], config[1]]) {
+    assert.equal(`${prefix[1]}/${route.split('/').pop()}`.replace(/^\//, ''), route);
+  }
 });
 
 test('窗卡那一行指路存在，且指向设置页', () => {
@@ -58,9 +63,11 @@ test('「在悬浮窗里」的每一项都在窗卡上有对应标签（不多�
   assert.deepEqual(missing, [], `这些项窗卡上没有：${missing.join(' / ')}`);
 });
 
-test('设置页是只读的：客户端没有写配置的入口', () => {
-  // 2026-12-06 改向：这一页只显示状态；`writeTuning` / `/config` 都不该出现。
-  // （「打开悬浮窗」那条 POST 是开窗，不是写配置，不在此列。）
+test('设置页只提交档位名：客户端不写键名、不调 writeTuning', () => {
+  // 2026-12-06：页面提交的是 `{selection:{offload:'heavy'}}`，键名由 Host 展开
+  // （`src/settings-bundles.mjs`）。客户端出现键名 = 映射表被抄了第二份。
   assert.ok(!CLIENT.includes('writeTuning'), '客户端里出现了 writeTuning');
-  assert.ok(!CLIENT.includes('/config'), '客户端里出现了 /config 路由');
+  for (const key of ['imageTrigger', 'imageKeep', 'idleCaptureMin']) {
+    assert.ok(!CLIENT.includes(key), `客户端里出现了配置键名 ${key}`);
+  }
 });

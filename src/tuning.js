@@ -649,3 +649,94 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
     warnings,
   };
 }
+
+// ------------------------------------------------------------------ 写回（设置页的档位）
+
+/**
+ * 设置页能写的键（2026-12-06）。**只有这两组档位用到的三个**。
+ *
+ * 白名单不是「先放开以后再收」：写能力范围就到这里。其它键（`tierCurve`、
+ * `missedGapSec`、`listen` 的引擎参数……）是开发者调参面，继续手改 JSON。
+ */
+export const WRITABLE_KEYS = Object.freeze(['imageTrigger', 'imageKeep', 'idleCaptureMin']);
+
+/** 读原始 JSON（不做校验）——合并时要保住用户手写、而页面不认识的键。 */
+function readRaw(env, readFile) {
+  const path = tuningPath(env);
+  try {
+    const raw = JSON.parse(readFile(path, 'utf8').replace(/^\uFEFF/, '')) ?? {};
+    return (typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 把设置页提交的键合并进 `see-now.json`。
+ *
+ * 四条规矩：
+ * 1. **只动白名单**。文件里其它键原样保留；认不出来的键直接拒，不静默丢。
+ * 2. **校验复用 `readTuning`**：把合并后的内容喂给它，警告**变多**才拒 —— 文件里
+ *    本来就躺着一处历史错误，不该让页面永远存不进去。
+ * 3. **只写提交过的键**，值取规范化之后的；改一个值就只多一行。
+ * 4. **写前备份**（`see-now.json.bak`，单份）。备份失败就拒写 —— 覆盖是本地唯一
+ *    撤不回的动作，没有退路时宁可不写。
+ *
+ * @param {object} patch 例如 `{ imageTrigger: 150, imageKeep: 50 }`
+ * @returns {{ok:boolean, path:string, values:object, warnings:string[], rejected:string[], backup?:string|null}}
+ */
+export function writeTuning(patch, {
+  env = process.env, readFile = readFileSync, writeFile = writeFileSync,
+  rename = renameSync, mkdir = mkdirSync,
+} = {}) {
+  const path = tuningPath(env);
+  const fail = (...rejected) => ({ ok: false, path, values: {}, warnings: [], rejected });
+
+  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+    return fail('提交的内容必须是 JSON 对象');
+  }
+  const keys = Object.keys(patch);
+  if (!keys.length) return fail('没有要改的字段');
+  const unknown = keys.filter((k) => !WRITABLE_KEYS.includes(k));
+  if (unknown.length) return fail(`这一页不能改这些字段：${unknown.join(', ')}`);
+
+  const raw = readRaw(env, readFile);
+  const next = { ...raw, ...patch };
+
+  // 规矩 2：拿它自己的校验器判，警告变多就是这次提交的问题
+  const before = readTuning({ env, readFile });
+  const after = readTuning({ env, readFile: () => JSON.stringify(next) });
+  const added = after.warnings.filter((w) => !before.warnings.includes(w));
+  if (added.length) return { ok: false, path, values: {}, warnings: before.warnings, rejected: added };
+
+  // 规矩 3：只写提交过的键，值取规范化之后的
+  const values = {};
+  for (const key of keys) values[key] = after[key];
+  const out = { ...raw, ...values };
+
+  // 规矩 4：写前备份（没有旧文件就不备份）；备份失败 = 拒写
+  let backup = null;
+  let old = null;
+  try { old = readFile(path, 'utf8'); } catch { old = null; }
+  if (old !== null) {
+    backup = `${path}.bak`;
+    try {
+      writeFile(backup, old, 'utf8');
+    } catch (e) {
+      return fail(`备份 ${backup} 失败，拒绝写：${e?.message ?? e}`);
+    }
+  }
+
+  try {
+    mkdir(dirname(path), { recursive: true });
+    const tmp = `${path}.tmp`;
+    writeFile(tmp, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
+    // tmp + rename：窗卡那边同时也在写同一个文件（改的是别的键），
+    // 半写会让它读到截断的 JSON；rename 是原子的。
+    rename(tmp, path);
+  } catch (e) {
+    return fail(`写 ${path} 失败：${e?.message ?? e}`);
+  }
+
+  return { ok: true, path, values, warnings: before.warnings, rejected: [], backup };
+}

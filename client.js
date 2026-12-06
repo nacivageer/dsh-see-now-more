@@ -28,10 +28,11 @@ window.__ModuleLoader__.load({
     const CURRENT_ROUTE = 'dsh-see-now-window/current';
 
     /**
-     * 只读状态路由（和 `src/settings-api.mjs` 的 `STATUS_PATH` 一致）。
-     * 2026-12-06 改向：这一页只显示状态，不再提供键编辑。
+     * 只读状态 / 档位写回（和 `src/settings-api.mjs` 的 `STATUS_PATH` / `CONFIG_PATH` 一致）。
+     * 2026-12-06：第一版只读；同日下午放开两组能说成人话的档位。
      */
     const STATUS_ROUTE = 'api/see-now-more/status';
+    const CONFIG_ROUTE = 'api/see-now-more/config';
 
     /** 渲染层持久化「主窗当前会话」用的键（DSH 的 workspace 服务写的）。 */
     const CURRENT_KEY = 'dsh.sessions.current';
@@ -63,8 +64,16 @@ window.__ModuleLoader__.load({
         'settings.windowNever': 'not opened yet',
         'settings.windowUnknown': 'unknown',
         'settings.windowDisabled': 'disabled by env',
-        'settings.inWindow': 'In the floating window',
+        'settings.inWindow': 'More settings',
         'settings.inWindowHint': 'These live in the floating window → “本插件设置”:',
+        'settings.section': 'Settings',
+        'settings.save': 'Save',
+        'settings.saving': 'Saving…',
+        'settings.saved': 'Saved',
+        'settings.saveFailed': 'Could not save',
+        'settings.noChanges': 'Nothing changed',
+        'settings.custom': 'custom',
+        'settings.restartHint': 'Items marked “restart” take effect after restarting DSH.',
         'settings.advanced': 'Wake count, stop lines, image offload and listening details stay in see-now.json — restart DSH after editing.',
         'settings.open': 'Open window',
         'settings.opening': 'Opening…',
@@ -97,8 +106,16 @@ window.__ModuleLoader__.load({
         'settings.windowNever': '没开过',
         'settings.windowUnknown': '未知',
         'settings.windowDisabled': '被环境变量关掉',
-        'settings.inWindow': '在悬浮窗里',
+        'settings.inWindow': '更多设置选项',
         'settings.inWindowHint': '这些项在悬浮窗 →【本插件设置】里改：',
+        'settings.section': '设置',
+        'settings.save': '保存',
+        'settings.saving': '保存中…',
+        'settings.saved': '已保存',
+        'settings.saveFailed': '没保存成功',
+        'settings.noChanges': '没有改动',
+        'settings.custom': '自定义',
+        'settings.restartHint': '标了「重启生效」的项，改完要重启 DSH。',
         'settings.advanced': '叫醒次数、收工线、图库省略这些参数不在这一页——它们仍写在 see-now.json，改完重启 DSH。',
         'settings.open': '打开悬浮窗',
         'settings.opening': '正在打开…',
@@ -137,6 +154,18 @@ window.__ModuleLoader__.load({
 .dsh-sn-set__row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .dsh-sn-set__link{border:0;background:none;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;padding:0}
 .dsh-sn-set__link:hover{color:var(--dsw-alias-label-primary)}
+.dsh-sn-set__bundle{display:flex;flex-direction:column;gap:7px}
+.dsh-sn-set__bundlehead{display:flex;flex-direction:column;gap:2px}
+.dsh-sn-set__bundlelabel{font-size:12.5px;font-weight:620}
+.dsh-sn-set__pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.dsh-sn-set__pill{height:26px;padding:0 13px;border-radius:13px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease}
+.dsh-sn-set__pill:hover:not(.is-on){background:var(--dsw-alias-bg-layer-2)}
+.dsh-sn-set__pill.is-on{border-color:transparent;background:var(--dsw-alias-state-business-primary);color:#fff}
+.dsh-sn-set__custom{font-size:11.5px;color:var(--dsw-alias-label-secondary)}
+.dsh-sn-set__btn{height:30px;padding:0 14px;border-radius:8px;font:inherit;font-size:12px;font-weight:620;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 80%,transparent);color:var(--dsw-alias-label-primary)}
+.dsh-sn-set__btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-3)}
+.dsh-sn-set__btn:disabled{cursor:progress;opacity:.7}
+.dsh-sn-set__btn.primary{border-color:transparent;color:#fff;background:var(--dsw-alias-state-business-primary)}
 `;
 
     /** 窗格图标：一块带标题栏和圆点的面板，用 currentColor 画。 */
@@ -316,6 +345,19 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState('');
       const [busy, setBusy] = React.useState(false);
       const [note, setNote] = React.useState('');
+      /** 档位草稿：`{bundleId: optionValue | 'custom'}`；保存成功 / 重新读取后对齐到当前值。 */
+      const [draft, setDraft] = React.useState({});
+      const [saving, setSaving] = React.useState(false);
+      const [saveNote, setSaveNote] = React.useState('');
+      const [saveError, setSaveError] = React.useState('');
+
+      /** 状态快照 → 页面（含把草稿对齐到新的当前档）。 */
+      const applyData = React.useCallback((body) => {
+        setData(body);
+        const next = {};
+        for (const b of body?.bundles ?? []) next[b.id] = b.value ?? 'custom';
+        setDraft(next);
+      }, []);
 
       const load = React.useCallback(async () => {
         setError('');
@@ -327,11 +369,56 @@ window.__ModuleLoader__.load({
             setError(body?.error || `HTTP ${response.status}`);
             return;
           }
-          setData(body);
+          applyData(body);
         } catch (e) {
           setError(String(e?.message ?? e));
         }
-      }, []);
+      }, [applyData]);
+
+      /**
+       * 保存：**只提交改过的档**（草稿 ≠ 当前档）。什么都没动时不写文件 ——
+       * 点保存不该改配置。提交的是档位名，键名由 Host 展开（`src/settings-bundles.mjs`）。
+       */
+      const save = React.useCallback(async () => {
+        if (saving) return;
+        const selection = {};
+        for (const b of data?.bundles ?? []) {
+          const want = draft[b.id];
+          if (!want || want === 'custom' || want === b.value) continue;
+          selection[b.id] = want;
+        }
+        if (!Object.keys(selection).length) {
+          setSaveNote(tr('settings.noChanges'));
+          setSaveError('');
+          return;
+        }
+        setSaving(true);
+        setSaveNote(tr('settings.saving'));
+        setSaveError('');
+        try {
+          const response = await fetch(routeUrl(CONFIG_ROUTE), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ selection }),
+          });
+          let body = null;
+          try { body = await response.json(); } catch { body = null; }
+          if (!response.ok || !body || body.ok !== true) {
+            const why = (body?.rejected ?? []).join('；') || body?.error || `HTTP ${response.status}`;
+            setSaveError(`${tr('settings.saveFailed')}：${why}`);
+            setSaveNote('');
+            return;
+          }
+          // 回包只带配置快照；状态区要的版本 / 窗口 / 依赖得重新读一次
+          await load();
+          setSaveNote(tr('settings.saved'));
+        } catch (e) {
+          setSaveError(`${tr('settings.saveFailed')}：${String(e?.message ?? e)}`);
+          setSaveNote('');
+        } finally {
+          setSaving(false);
+        }
+      }, [data, draft, saving, tr, load]);
 
       React.useEffect(() => { void load(); }, [load]);
 
@@ -404,6 +491,46 @@ window.__ModuleLoader__.load({
             note ? h('span', { className: 'dsh-sn-set__note' }, note) : null,
           ),
         ),
+        data?.bundles?.length
+          ? h('div', { className: 'dsh-sn-set__card' },
+            h('div', { className: 'dsh-sn-set__h' }, tr('settings.section')),
+            ...data.bundles.map((b) => h('div', { className: 'dsh-sn-set__bundle', key: b.id },
+              h('div', { className: 'dsh-sn-set__bundlehead' },
+                h('span', { className: 'dsh-sn-set__bundlelabel' }, b.label),
+                b.hint ? h('span', { className: 'dsh-sn-set__note' }, b.hint) : null,
+              ),
+              h('div', { className: 'dsh-sn-set__pills' },
+                ...b.options.map((o) => h('button', {
+                  key: o.value,
+                  type: 'button',
+                  className: `dsh-sn-set__pill${draft[b.id] === o.value ? ' is-on' : ''}`,
+                  onClick: () => setDraft((d) => ({ ...d, [b.id]: o.value })),
+                }, o.label)),
+                draft[b.id] === 'custom'
+                  ? h('span', { className: 'dsh-sn-set__custom' }, tr('settings.custom'))
+                  : null,
+              ),
+            )),
+            h('div', { className: 'dsh-sn-set__row' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-sn-set__btn primary',
+                disabled: saving,
+                onClick: save,
+              }, saving ? tr('settings.saving') : tr('settings.save')),
+              h('button', {
+                type: 'button',
+                className: 'dsh-sn-set__link',
+                onClick: () => void load(),
+              }, tr('settings.reload')),
+              saveNote ? h('span', { className: 'dsh-sn-set__note' }, saveNote) : null,
+            ),
+            saveError
+              ? h('div', { className: 'dsh-sn-set__note dsh-sn-set__bad' }, saveError)
+              : null,
+            h('div', { className: 'dsh-sn-set__note' }, tr('settings.restartHint')),
+          )
+          : null,
         h('div', { className: 'dsh-sn-set__card' },
           h('div', { className: 'dsh-sn-set__h' }, tr('settings.inWindow')),
           h('div', { className: 'dsh-sn-set__note' }, tr('settings.inWindowHint')),
