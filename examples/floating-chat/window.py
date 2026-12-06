@@ -5920,17 +5920,22 @@ class LiveGlass:
                              outline=(BTN_EDGE_ON if on else BTN_EDGE), smooth=True,
                              tags=("historybtn", "chrome"))
             if label == self.HISTORY_LABEL:
-                # 2026-11-06 用户要求：「收藏」黄字，「/历史」保持白字
+                # 2026-11-06 用户要求：「收藏」黄字，「/历史」保持白字。
+                # **adapt=False**：这颗字压在自己的黑药丸上，底板颜色是定的；
+                # 交给 `TextLayer.adapt()` 翻色的话，它会按"背后暗"翻成白色 ——
+                # 于是重开窗之后「收藏」变白（2026-12-06 实报）。有底板的字一律固定色。
                 p1, p2 = "收藏", label[len("收藏"):]
                 start = (x0 + x1) / 2 - f.measure(label) / 2
                 self.text.draw(start, cy, p1, anchor="w", fill="#e8c34a", size=11,
-                               tags=("historybtn", "chrome"))
+                               tags=("historybtn", "chrome"), adapt=False, per_char=False)
                 self.text.draw(start + f.measure(p1), cy, p2, anchor="w",
-                               fill="#ffffff", size=11, tags=("historybtn", "chrome"))
+                               fill="#ffffff", size=11, tags=("historybtn", "chrome"),
+                               adapt=False, per_char=False)
             else:
-                # 窄窗只剩「收藏」两个字：整颗黄字
+                # 窄窗只剩「收藏」两个字：整颗黄字（同样固定色）
                 self.text.draw((x0 + x1) // 2, cy, label, anchor="center",
-                               fill="#e8c34a", size=11, tags=("historybtn", "chrome"))
+                               fill="#e8c34a", size=11, tags=("historybtn", "chrome"),
+                               adapt=False, per_char=False)
         except Exception:
             self._history_rect = None
             return
