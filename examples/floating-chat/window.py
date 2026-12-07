@@ -10013,6 +10013,24 @@ class LiveGlass:
         except Exception as exc:
             print("placement failed:", repr(exc), flush=True)
 
+    def _sync_pos_real(self) -> None:
+        """把 `_x/_y` 同步成**窗口真实 rect**（`GetWindowRect`，不信 Tk 的 `winfo`）。
+
+        拖动时窗是被 `SetWindowPos` 挪过去的；Tk 自己记的 `winfo_x/y` 可能还停在
+        拖动前某一帧。开设置卡前必须用真实 rect —— 否则卡片按旧坐标落位，而且
+        Tk 在建 Toplevel 时可能把主窗拉回旧位置（2026-12-07 用户实报：拖完点设置，
+        条跳回拖动前的位置）。
+        """
+        try:
+            hwnd = self._hwnd_root()
+            if not hwnd:
+                return
+            rc = wintypes.RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                self._x, self._y = int(rc.left), int(rc.top)
+        except Exception:
+            pass
+
     def _sync_pos(self) -> None:
         """把 Tk 当前左上角同步回 _x/_y。
 
@@ -10434,6 +10452,13 @@ class LiveGlass:
         return clamp_into(x, y, cw, ch, (self._vx, self._vy, self._vw, self._vh), margin=4)
 
     def _open_settings(self) -> None:
+        # 开卡前先把主窗坐标校准成真实 rect，再把 Tk 记的坐标也校准过去：
+        # 拖动刚结束时 Tk 的 `winfo` 可能还是拖动前的位置，建 Toplevel 会把它拉回去。
+        self._sync_pos_real()
+        try:
+            self.root.geometry(f"+{self._x}+{self._y}")
+        except Exception:
+            pass
         self._close_settings()
         win = tk.Toplevel(self.root)
         win.overrideredirect(True)
