@@ -3223,11 +3223,16 @@ class LiveGlass:
         就不会出现「拖完被强行对齐」的弹跳。
         """
         panel = getattr(self, "_panel", None)
-        if panel is not None:
-            try:
+        if panel is None:
+            return
+        try:
+            panel.move_to(int(x), int(y), sync=True)
+            # 投过去的这一刀偶尔会丢（跨线程），回读一次；没到位再补一次。
+            r = panel.rect()
+            if r and (r[0], r[1]) != (int(x), int(y)):
                 panel.move_to(int(x), int(y), sync=True)
-            except Exception:
-                pass
+        except Exception as exc:
+            print("[panel] follow failed:", repr(exc), flush=True)
 
     def _raise_strip_pair(self) -> None:
         """点折叠条（内容窗）时，把垫板一起叫到前面。
@@ -3291,6 +3296,25 @@ class LiveGlass:
             pass
         except Exception as exc:
             print("glass panel event error:", repr(exc), flush=True)
+        # 自愈：**没在拖**的时候两扇窗必须同坐标。跨线程那一刀偶尔只挪一扇，
+        # 不补的话会一直分着（2026-12-07 用户实报：按文字拖完，垫板留在原地）。
+        if (self._collapsed and getattr(self, "_panel_on", False)
+                and not getattr(self, "_drag", None)
+                and not (self._panel and self._panel.dragging())):
+            now = time.time()
+            if now - getattr(self, "_panel_sync_at", 0.0) > 0.2:
+                self._panel_sync_at = now
+                try:
+                    hwnd = self._hwnd_root()
+                    rc = wintypes.RECT()
+                    if hwnd and user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                        p = self._panel.rect() if self._panel else None
+                        if p and (p[0], p[1]) != (int(rc.left), int(rc.top)):
+                            print("[panel] resync", (p[0], p[1]), "->",
+                                  (int(rc.left), int(rc.top)), flush=True)
+                            self._panel.move_to(int(rc.left), int(rc.top), sync=True)
+                except Exception:
+                    pass
         if not self._stop.is_set() and self._panel is not None:
             self.root.after(50, self._poll_panel_events)
         else:

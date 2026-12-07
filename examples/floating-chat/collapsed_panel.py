@@ -313,6 +313,20 @@ class CollapsedPanel(core.CollapsedStrip):
             flags |= SWP_ASYNCWINDOWPOS
         user32.SetWindowPos(self._hwnd, None, int(x), int(y), 0, 0, flags)
 
+    def rect(self):
+        """当前窗口 rect（物理像素）；句柄没了返回 None。"""
+        if not self._hwnd:
+            return None
+        rc = wintypes.RECT()
+        if user32.GetWindowRect(self._hwnd, ctypes.byref(rc)):
+            return (int(rc.left), int(rc.top),
+                    int(rc.right - rc.left), int(rc.bottom - rc.top))
+        return None
+
+    def dragging(self) -> bool:
+        """垫板正在接管一次拖动（两侧的拖动状态是分开的）。"""
+        return self._drag is not None
+
     def behind(self) -> None:
         if not self._hwnd:
             return
