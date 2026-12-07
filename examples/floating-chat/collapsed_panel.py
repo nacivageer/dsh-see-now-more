@@ -376,6 +376,9 @@ class CollapsedPanel(core.CollapsedStrip):
         user32.GetCursorPos(ctypes.byref(pt))
         self._drag = (pt.x, pt.y, rc.left, rc.top)
         user32.SetCapture(self._hwnd)
+        # 告诉 Tk 那边「开始拖了」：设置卡要立刻关掉（旧版 Tk 折叠条就是这么做的）。
+        # 卡片是按「相对悬浮窗」记位置的；窗被拖走而卡片不动，那个相对量就变了。
+        self._queue_event(("panel_drag_start",))
 
     def _drag_move(self) -> None:
         if not self._drag:
@@ -432,6 +435,15 @@ class CollapsedPanel(core.CollapsedStrip):
     def _end_drag(self) -> None:
         if not self._drag:
             return
+        # capture 不在自己身上 —— 这次 mouse-up 不是这次拖动收的尾（capture 被抢 /
+        # 拖动态是从上一把挂下来的）。不收尾、也不发 panel_moved，否则一条旧坐标
+        # 会把主窗搬回上一把的位置（2026-12-07 日志实锤）。
+        try:
+            if int(user32.GetCapture() or 0) != int(self._hwnd):
+                self._drag = None
+                return
+        except Exception:
+            pass
         self._drag = None
         user32.ReleaseCapture()
         rc = wintypes.RECT()

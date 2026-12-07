@@ -1061,6 +1061,20 @@ class LiveGlass:
         self.root.attributes("-topmost", self._topmost_on)
         self.root.configure(bg=KEY)
         self.root.attributes("-transparentcolor", KEY)
+        if TRACE:                    # 调试：谁在搬主窗（DSH_SEE_TRACE=1 时才开）
+            _orig_geometry = self.root.geometry
+
+            def _traced_geometry(*a, **_k):
+                try:
+                    import traceback as _tb
+                    frames = _tb.extract_stack(limit=6)[-4:-1]
+                    where = " <- ".join(f"{Path(f.filename).name}:{f.lineno}" for f in frames)
+                    print("[geom]", a, where, time.strftime("%H:%M:%S"), flush=True)
+                except Exception:
+                    pass
+                return _orig_geometry(*a, **_k)
+
+            self.root.geometry = _traced_geometry
         # 半透明由"真实桌面背景 + 逐层 alpha"实现（见 _plain_frame），
         # 整窗 alpha 保持 1.0，否则文字也会跟着变淡。
         try:
@@ -3350,6 +3364,12 @@ class LiveGlass:
                         self._sync_pos()
                     self._save_geometry()
                     self._hold_pos(self._x, self._y)
+                elif kind == "panel_drag_start":
+                    # 在垫板空白处按下 = 要拖这对窗了：**设置卡立刻关掉**（旧版 Tk
+                    # 折叠条一直这么做）。卡片记的是「相对悬浮窗的偏移」，窗被拖走
+                    # 而卡片不动，这个相对量就变了 —— 下次打开会落在别处（用户指出）。
+                    if getattr(self, "_settings", None):
+                        self._close_settings()
                 elif kind == "panel_wheel" and len(ev) >= 2:
                     n = getattr(self, "_notif", None)
                     if self._collapsed and n and n.get("overflow"):
@@ -3359,6 +3379,17 @@ class LiveGlass:
             pass
         except Exception as exc:
             print("glass panel event error:", repr(exc), flush=True)
+        if TRACE:
+            try:
+                hwnd = self._hwnd_root()
+                rc = wintypes.RECT()
+                if hwnd and _u.GetWindowRect(hwnd, ctypes.byref(rc)):
+                    pos = (int(rc.left), int(rc.top))
+                    if pos != getattr(self, "_trace_pos", None):
+                        print("[pos]", pos, time.strftime("%H:%M:%S"), flush=True)
+                        self._trace_pos = pos
+            except Exception:
+                pass
         # 静息自愈：两扇窗必须同坐标。跨线程那一刀偶尔只挪一扇，不补会一直分着
         # （2026-12-07 用户实报：按文字拖完，垫板留在原地）。
         if (self._collapsed and getattr(self, "_panel_on", False)
@@ -3366,6 +3397,20 @@ class LiveGlass:
             now = time.time()
             if now - getattr(self, "_panel_sync_at", 0.0) > 0.2:
                 try:
+                    # **先收「左键已松、拖动状态还挂着」的旧拖动**——不管两扇是否同
+                    # 坐标都要查。不收的话，下一次鼠标松开会被垫板当成"拖完"，发一条
+                    # 旧坐标的 panel_moved 把主窗搬回去（2026-12-07 日志实锤：窗口被
+                    # 反复搬回上一把的位置）。
+                    btn_down = bool(_u.GetAsyncKeyState(0x01) & 0x8000)
+                    if not btn_down:
+                        if getattr(self, "_drag", None):
+                            print("[panel] stale window drag cleared",
+                                  time.strftime("%H:%M:%S"), flush=True)
+                            self._drag = None
+                        if (self._panel.dragging()
+                                and self._panel.end_stale_drag()):
+                            print("[panel] stale panel drag cleared",
+                                  time.strftime("%H:%M:%S"), flush=True)
                     hwnd = self._hwnd_root()
                     rc = wintypes.RECT()
                     tk_pos = None
@@ -3373,23 +3418,13 @@ class LiveGlass:
                         tk_pos = (int(rc.left), int(rc.top))
                     p = self._panel.rect()
                     p_pos = (p[0], p[1]) if p else None
-                    if tk_pos and p_pos and p_pos != tk_pos:
-                        # 左键已经松开还挂着「拖动中」= 松手事件丢了：先收状态，再补位置。
-                        btn_down = bool(_u.GetAsyncKeyState(0x01) & 0x8000)
-                        if not btn_down:
-                            if getattr(self, "_drag", None):
-                                print("[panel] stale window drag cleared", flush=True)
-                                self._drag = None
-                            if (self._panel.dragging()
-                                    and self._panel.end_stale_drag()):
-                                print("[panel] stale panel drag cleared", flush=True)
-                        dragging = bool(getattr(self, "_drag", None)
-                                        or self._panel.dragging())
-                        if not dragging:
-                            self._panel_sync_at = now
-                            print("[panel] resync", p_pos, "->", tk_pos,
-                                  time.strftime("%H:%M:%S"), flush=True)
-                            self._panel.move_to(tk_pos[0], tk_pos[1], sync=True)
+                    if (tk_pos and p_pos and p_pos != tk_pos
+                            and not getattr(self, "_drag", None)
+                            and not self._panel.dragging()):
+                        self._panel_sync_at = now
+                        print("[panel] resync", p_pos, "->", tk_pos,
+                              time.strftime("%H:%M:%S"), flush=True)
+                        self._panel.move_to(tk_pos[0], tk_pos[1], sync=True)
                 except Exception as exc:
                     print("[panel] resync check failed:", repr(exc), flush=True)
         if not self._stop.is_set() and self._panel is not None:
@@ -9302,6 +9337,12 @@ class LiveGlass:
             hwnd = self._hwnd_root()
             if not hwnd:
                 return
+            if TRACE:
+                import traceback as _tb
+                frames = _tb.extract_stack(limit=5)[-4:-1]
+                where = " <- ".join(f"{Path(f.filename).name}:{f.lineno}" for f in frames)
+                print("[place]", self._x, self._y, where,
+                      time.strftime("%H:%M:%S"), flush=True)
             user32 = ctypes.windll.user32
             flags = 0x0004 | 0x0010          # SWP_NOZORDER | SWP_NOACTIVATE
             sw = int(w or 0)
