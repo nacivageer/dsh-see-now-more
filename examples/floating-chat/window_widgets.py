@@ -140,7 +140,10 @@ class ChatFeed:
         if len(self._seen) > self.SEEN:
             self._seen = set(list(self._seen)[-int(self.SEEN * 0.6):])
         if msg.get("role") == "meta":
-            self.status = str(msg.get("text") or "")[:80]
+            # meta 行是宿主 / 麦克风状态。**不再写 `feed.status`**：标题栏那个位置
+            # 是「消息总数」的（2026-12-07 用户实报：换绑提示「（窗口换绑到 …，接着看。）」
+            # 把条数挤掉，要开麦再关麦、把 status 清空才回来）。状态位只留给
+            # `_flash_status` 和错误提示，meta 本身不进气泡也不再占标题栏。
             return True
         self.messages.append(msg)
         # 回填的条目比文件尾旧：追加顺序 ≠ 时间顺序，发现逆序就按 `at` 稳定重排

@@ -2347,6 +2347,9 @@ class LiveGlass:
             self._mic_pump = threading.Thread(target=self._pump_mic_stderr,
                                               args=(self._mic_proc,), daemon=True)
             self._mic_pump.start()
+            # 开麦写 `feed.status = "录音中"`：标题栏在条数后面并排显示它
+            # （2026-12-07 用户要求：红点亮时标题栏也要有「录音中」，但不能再
+            # 把消息条数顶掉）。
             self.feed.status = "录音中"
         except Exception as exc:
             self.feed.status = f"麦起不来：{exc}"
@@ -4760,7 +4763,11 @@ class LiveGlass:
         hid = self._hidden_keys()
         vis = sum(1 for m in self.feed.messages
                   if msg_key(m.get("sid") or "", m.get("at")) not in hid)
-        count = self.feed.status or f"{vis} 条"
+        count = f"{vis} 条"
+        # 状态（「录音中」/ 错误 / 复制结果）**单独画在条数右边**，不并进 count：
+        # 并进去会把 `count_w` 撑大，布局判定放不下就整块 count 都不画
+        # （2026-12-07 用户实报：开麦时连「18 条」一起消失）。
+        status = str(self.feed.status or "").strip()
         label = "本插件设置"
         f16, f11, f10 = (self.fonts.get(16, True), self.fonts.get(11),
                          self.fonts.get(10))
@@ -4783,12 +4790,15 @@ class LiveGlass:
         # 标题栏不再为它让位。
         chip_reserve = 0
         chosen = None
+        # 状态优先（2026-12-07 用户定）：窄窗时先给「录音中」这类状态让出宽度，
+        # 会话 ID 放不下就截断 / 省略 —— 而不是把状态截成「麦…」。
+        st_w = (f11.measure(status[:12]) + 8) if status else 0
         for cand in ((full_sid, short_sid) if sid else (None,)):
             if cand is None:
                 continue
             for with_count in (True, False):
                 sid_w = f10.measure(cand)
-                limit = right_edge - sid_w - 12
+                limit = right_edge - sid_w - 12 - st_w
                 need = (title_x + name_w + ((10 + count_w) if with_count else 0)
                         + chip_reserve)
                 if need <= limit:
@@ -4799,11 +4809,13 @@ class LiveGlass:
         if chosen is None:
             # 连短 ID 都塞不下（480 宽就是这种）：先保条数，把 ID 截成「4f1ebd…」；
             # 条数也让不出来时，再让条数走、ID 独占剩下的宽度。
-            avail = right_edge - 12 - (title_x + name_w + 10 + count_w) - chip_reserve
+            avail = (right_edge - 12 - (title_x + name_w + 10 + count_w)
+                     - chip_reserve - st_w)
             if sid and avail >= 60:
                 chosen = (self._fit_text(f10, sid, avail), True)
             else:
-                avail = right_edge - 12 - (title_x + name_w) - chip_reserve
+                avail = (right_edge - 12 - (title_x + name_w)
+                         - chip_reserve - st_w)
                 if sid and avail >= 55:
                     chosen = (self._fit_text(f10, sid, avail), False)
                 else:
@@ -4814,10 +4826,32 @@ class LiveGlass:
         self.text.draw(title_x, cy, name, anchor="w", fill="#f7fbff", size=16,
                        bold=True, tags=("header", "title"))
         nx = title_x + f16.measure(name) + 10
+        # 会话 ID 从 `bx0-14` 往左按 anchor="e" 排：它的左边界要先扣掉自己的宽度，
+        # 上版只算到设置按钮左缘，状态就叠在「3d27528e」上了（2026-12-07 实报）。
+        sid_left = (bx0 - 14) - (f10.measure(sid_text) if sid_text else 0) - 12
         if show_count:
-            self.text.draw(nx, cy, count, anchor="w",
-                           fill="#ffb4b4" if self.feed.status else "#dbe6f5", size=11,
-                           tags=("header",))
+            st_w = f11.measure(status) if status else 0
+            sx = nx + count_w + 8
+            if status and sx + st_w > sid_left:
+                # 放不下两个：**状态优先、条数让位**（2026-12-07 用户定）。
+                avail = max(0, sid_left - nx)
+                if avail >= 30:
+                    st = self._fit_text(f11, status[:12], avail)
+                    self.text.draw(nx, cy, st, anchor="w",
+                                   fill="#ffb4b4", size=11, tags=("header",))
+            else:
+                self.text.draw(nx, cy, count, anchor="w",
+                               fill="#dbe6f5", size=11, tags=("header",))
+                if status:
+                    self.text.draw(sx, cy, status[:12], anchor="w",
+                                   fill="#ffb4b4", size=11, tags=("header",))
+        elif status:
+            # 连条数都放不下（窄窗）：状态照样优先显示（2026-12-07 用户定）。
+            avail = max(0, sid_left - nx)
+            if avail >= 30:
+                st = self._fit_text(f11, status[:12], avail)
+                self.text.draw(nx, cy, st, anchor="w",
+                               fill="#ffb4b4", size=11, tags=("header",))
         # ▾ 展开/收起：2026-11-06 用户要求「和 ✕ 一样大」+「实际是收起时用正三角」。
         # 字形 ▾ 在同等字号下只有 ✕ 一半的视觉高度，改成 Canvas 实心三角，宽高都能对齐，
         # 点击区也跟着变成一整块。方向跟着当前动作走：正常态=收起→▴，收起态=展开→▾。
