@@ -26,7 +26,7 @@ import { createPipeline } from './pipeline.js';
 import { cellSize } from './layout.js';
 import { chatWatcherShared, dshHome, enterChatWait, isFloatUserEntry, markDelivered, markRelaySeen } from './chat.js';
 import { noteInterjected } from './interject.js';
-import { openWindow, pidStamp, windowAlive, setWindowHidden } from './window.js';
+import { openWindow, pidStamp, windowAlive, windowReport, setWindowHidden } from './window.js';
 import { createListener } from './listen.js';
 import {
   changedFraction, createLiftBuffer, LIFT_CAPTURE_FPS, LIFT_FPS, LIFT_HEIGHT, LIFT_KEEP_EVERY,
@@ -2121,7 +2121,21 @@ export function createRunner({
       const listen = listener.state();
       const lift = liftStatus();
       const bloodbar = bloodbarStatus();
-      const win = { ok: windowState?.ok ?? null, reason: windowState?.reason ?? null, script: windowState?.from ?? null };
+      /**
+       * 窗是**独立进程**，不一定是这个 runner 开的：标题栏入口能开，宿主重启后旧窗也还活着。
+       * 只认内存里的 `windowState` 会把「窗明明在跑」报成「窗没开」——2026-12-07 升级后
+       * 重启实测：窗口行写「进程 20316 活着 · 显示中」，能力行写「窗 disabled（窗没开）」。
+       * 判据跟窗口行同源（`windowReport()`）：进程活着 = 能用；没活才退回上次开窗失败的原
+       * 因；两者都没有才是真的没开过。
+       */
+      const wr = windowReport();
+      const win = wr.disabled
+        ? { ok: false, reason: '被 DSH_SEE_NO_WINDOW=1 关掉', script: windowState?.from ?? null }
+        : wr.alive
+          ? { ok: true, reason: null, script: windowState?.from ?? null }
+          : windowState?.ok === false
+            ? { ok: false, reason: windowState.reason ?? null, script: windowState.from ?? null }
+            : { ok: null, reason: null, script: windowState?.from ?? null };
       return {
         running,
         source,
