@@ -136,7 +136,7 @@ export function changelogSection(text, version) {
 export function buildSteps({ version, notesFile, homedir: home = homedir() }) {
   const tag = `v${version}`;
   return [
-    { name: 'node --test', cmd: process.execPath, args: ['--test'] },
+    { name: 'node --test test', cmd: process.execPath, args: ['--test', 'test'] },
     { name: 'selftest-ui.py', cmd: 'python', args: [join('scripts', 'selftest-ui.py')] },
     { name: `git tag ${tag}`, cmd: 'git', args: ['tag', '-a', tag, '-m', `release ${tag}`] },
     {

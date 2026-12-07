@@ -39,9 +39,10 @@ const KEEP_BACKUPS = 3;
 const stageOf = (stamp) => join(MODULES, `${PKG_NAME}.staging-${stamp}`);
 const trashOf = (stamp) => join(MODULES, `${PKG_NAME}.trash-${stamp}`);
 
-// `.tmp` 要跳过（调试产物、被占用的文件会让 cp 中途失败）；
+// `.tmp` 要跳过（调试产物、被占用的文件会让 cp 中途失败）；`_scratch` 是开发期的
+// 调试区（含 340 MB 的上游快照，且里面有它自己的 test 目录，绝不能进包）；
 // `debug` 是开发期的调试窗，**不进插件**（也故意不写进 package.json 的 files）。
-const SKIP = new Set(['node_modules', '.git', 'test', '.tmp', '.backup', 'scripts', 'debug']);
+const SKIP = new Set(['node_modules', '.git', 'test', '.tmp', '_scratch', '.backup', 'scripts', 'debug']);
 
 const mode = process.argv.includes('--remove') ? 'remove'
   : process.argv.includes('--remove-legacy') ? 'remove-legacy'

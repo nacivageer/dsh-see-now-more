@@ -58,7 +58,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test",
     "selftest:ui": "python scripts/selftest-ui.py",
     "install-dev": "node scripts/install-dev.mjs",
     "check": "node scripts/install-dev.mjs --check",
