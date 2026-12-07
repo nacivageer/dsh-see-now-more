@@ -15,7 +15,7 @@
 ## PR
 
 - 按 Apache-2.0 提交，不需要签 CLA。
-- 改 JS 先跑 `node --test`；改 Python 至少手动起一次悬浮窗。
+- 改 JS 先跑 `node --test test`；改 Python 至少手动起一次悬浮窗。
 - 一次 PR 只做一件事；带截图或日志说明"改之前是什么样"。
 - 不要提交 `.backup/`、`.tmp/`、`__pycache__/`、本地截图和音频、`~/.dsh` 下的运行数据。
 

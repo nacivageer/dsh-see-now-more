@@ -10,7 +10,7 @@
 里碰窗口 / 置顶 / 穿透的部分）之后，跑两条：
 
 ```
-node --test                       # 逻辑单测；版本、插件名、CHANGELOG 三条守卫也在这
+node --test test                  # 逻辑单测（只跑本仓 test/；裸 node --test 会连带 _scratch 的上游快照）；版本、插件名、CHANGELOG 三条守卫也在这
 python scripts/selftest-ui.py     # 悬浮窗的 Win32 不变量；要求窗口开着，退出码 2 = 没开
 ```
 
