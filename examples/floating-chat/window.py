@@ -3223,6 +3223,39 @@ class LiveGlass:
             except Exception:
                 pass
 
+    def _hold_pos(self, x, y, tries: int = 3) -> None:
+        """松手后 60/180/420ms 各核一次位置：有东西把窗拉回旧位置就搬回来。
+
+        2026-12-07 用户实报：设置页开着时拖完折叠条，松手会弹回拖动前的位置。
+        原因还没坐实（Tk 重排 / 卡片销毁那一拍把 wm 记录套回去之类），这里的三个
+        延迟点先把症状挡住；真在拖（`_drag` 有值）就跳过，免得和用户抢。
+        """
+        def check(left):
+            try:
+                if getattr(self, "_drag", None) or not self._collapsed:
+                    return
+                hwnd = self._hwnd_root()
+                rc = wintypes.RECT()
+                if hwnd and _u.GetWindowRect(hwnd, ctypes.byref(rc)):
+                    if (int(rc.left), int(rc.top)) != (int(x), int(y)):
+                        print("[drag] hold back", (int(rc.left), int(rc.top)),
+                              "->", (int(x), int(y)), flush=True)
+                        self._x, self._y = int(x), int(y)
+                        try:
+                            self.root.geometry(f"+{x}+{y}")
+                        except Exception:
+                            pass
+                        self._place_now()
+                        self._panel_follow(x, y)
+            finally:
+                if left > 1:
+                    self.root.after(180 if left == 3 else 240,
+                                    lambda: check(left - 1))
+        try:
+            self.root.after(60, lambda: check(tries))
+        except Exception:
+            pass
+
     def _panel_follow(self, x, y) -> None:
         """Tk 自己拖动时把垫板挪到同一坐标。
 
@@ -3295,6 +3328,7 @@ class LiveGlass:
                     except Exception:
                         self._sync_pos()
                     self._save_geometry()
+                    self._hold_pos(self._x, self._y)
                 elif kind == "panel_wheel" and len(ev) >= 2:
                     n = getattr(self, "_notif", None)
                     if self._collapsed and n and n.get("overflow"):
@@ -13771,6 +13805,7 @@ class LiveGlass:
                 self._panel_follow(target[0], target[1])
             except Exception:
                 pass
+            self._hold_pos(target[0], target[1])
         self._sync_pos()
         self._save_geometry()
         self._pause.clear()
