@@ -327,6 +327,26 @@ class CollapsedPanel(core.CollapsedStrip):
         """垫板正在接管一次拖动（两侧的拖动状态是分开的）。"""
         return self._drag is not None
 
+    def end_stale_drag(self) -> bool:
+        """左键已经松开、拖动状态还挂着（松手事件丢了）→ 收掉并返回 True。
+
+        不处理的话 `_drag_move` 不再进（没有鼠标消息），`dragging()` 永远为真，
+        主窗那边的静息自愈会一直以为"正在拖"而不动手 —— 两扇窗就永久分开了。
+        """
+        if self._drag is None:
+            return False
+        try:
+            if user32.GetAsyncKeyState(0x01) & 0x8000:
+                return False
+        except Exception:
+            pass
+        self._drag = None
+        try:
+            user32.ReleaseCapture()
+        except Exception:
+            pass
+        return True
+
     def behind(self) -> None:
         if not self._hwnd:
             return

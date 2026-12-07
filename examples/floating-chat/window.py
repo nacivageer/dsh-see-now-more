@@ -75,6 +75,14 @@ try:
     _u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 except Exception:
     pass
+try:
+    # 这几条后面要反复用来核两扇窗的真实位置（垫板跟随自愈 / 开卡前校准）。
+    _u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _u.GetWindowRect.restype = wintypes.BOOL
+    _u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _u.GetAsyncKeyState.restype = ctypes.c_short
+except Exception:
+    pass
 
 try:
     ctypes.windll.winmm.timeBeginPeriod(1)
@@ -3296,25 +3304,38 @@ class LiveGlass:
             pass
         except Exception as exc:
             print("glass panel event error:", repr(exc), flush=True)
-        # 自愈：**没在拖**的时候两扇窗必须同坐标。跨线程那一刀偶尔只挪一扇，
-        # 不补的话会一直分着（2026-12-07 用户实报：按文字拖完，垫板留在原地）。
+        # 静息自愈：两扇窗必须同坐标。跨线程那一刀偶尔只挪一扇，不补会一直分着
+        # （2026-12-07 用户实报：按文字拖完，垫板留在原地）。
         if (self._collapsed and getattr(self, "_panel_on", False)
-                and not getattr(self, "_drag", None)
-                and not (self._panel and self._panel.dragging())):
+                and self._panel is not None):
             now = time.time()
             if now - getattr(self, "_panel_sync_at", 0.0) > 0.2:
-                self._panel_sync_at = now
                 try:
                     hwnd = self._hwnd_root()
                     rc = wintypes.RECT()
-                    if hwnd and user32.GetWindowRect(hwnd, ctypes.byref(rc)):
-                        p = self._panel.rect() if self._panel else None
-                        if p and (p[0], p[1]) != (int(rc.left), int(rc.top)):
-                            print("[panel] resync", (p[0], p[1]), "->",
-                                  (int(rc.left), int(rc.top)), flush=True)
-                            self._panel.move_to(int(rc.left), int(rc.top), sync=True)
-                except Exception:
-                    pass
+                    tk_pos = None
+                    if hwnd and _u.GetWindowRect(hwnd, ctypes.byref(rc)):
+                        tk_pos = (int(rc.left), int(rc.top))
+                    p = self._panel.rect()
+                    p_pos = (p[0], p[1]) if p else None
+                    if tk_pos and p_pos and p_pos != tk_pos:
+                        # 左键已经松开还挂着「拖动中」= 松手事件丢了：先收状态，再补位置。
+                        btn_down = bool(_u.GetAsyncKeyState(0x01) & 0x8000)
+                        if not btn_down:
+                            if getattr(self, "_drag", None):
+                                print("[panel] stale window drag cleared", flush=True)
+                                self._drag = None
+                            if (self._panel.dragging()
+                                    and self._panel.end_stale_drag()):
+                                print("[panel] stale panel drag cleared", flush=True)
+                        dragging = bool(getattr(self, "_drag", None)
+                                        or self._panel.dragging())
+                        if not dragging:
+                            self._panel_sync_at = now
+                            print("[panel] resync", p_pos, "->", tk_pos, flush=True)
+                            self._panel.move_to(tk_pos[0], tk_pos[1], sync=True)
+                except Exception as exc:
+                    print("[panel] resync check failed:", repr(exc), flush=True)
         if not self._stop.is_set() and self._panel is not None:
             self.root.after(50, self._poll_panel_events)
         else:
@@ -10050,7 +10071,7 @@ class LiveGlass:
             if not hwnd:
                 return
             rc = wintypes.RECT()
-            if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+            if _u.GetWindowRect(hwnd, ctypes.byref(rc)):
                 self._x, self._y = int(rc.left), int(rc.top)
         except Exception:
             pass
