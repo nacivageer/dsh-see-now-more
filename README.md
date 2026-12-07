@@ -20,6 +20,20 @@
 它怎么挑帧、省在哪，见 [dsh-see-now 的「有多省」](https://github.com/SAOS-3624/dsh-see-now#有多省)，这里不重复；
 判据落到代码里的算法（变化分、尖峰 / 积分、前景守卫）见 [docs/机制.md](./docs/机制.md) 第一节。
 
+## 先看：能不能装
+
+**对不上就别装**，或者按「未验证」预期用：
+
+- **系统**：Windows；只在 Windows 10 实测。**macOS 不做**，Linux 没接。
+- **装法**：源码装（没发 npm）：`git clone` → `node scripts/install-dev.mjs` → 重启 DSH。
+- **DSH**：桌面版 `0.2.3-alpha.4`（2026-12-07 验过：加载 / 工具 / 客户端 / 悬浮窗 / 听声音）。插件直接读
+  DSH 的内部接口和 `~/.dsh/sessions` 的目录格式，**升级后坏掉是正常预期**。
+- **Python**：悬浮窗 / 取框 / 画圈要 `tkinter` + `Pillow` + `mss` + `numpy`；DSH 升级会整体换掉托管的
+  Python 运行时，把这些包一起带走。见[「DSH 升级后要重装的依赖」](#dsh-升级后要重装的依赖)。
+- **麦克风**：**完全没测过**，别按能用预期。
+
+剩下的条件与边界：见[「适用范围」](#适用范围)和[「已知限制」](#已知限制)。
+
 ## 它解决什么问题
 
 画面按张计价：`low` 一张 **222** token。而最想让它陪着的时候 —— 看视频、打游戏、刷直播 ——
@@ -110,12 +124,12 @@
 
 - **源码安装**：`install-dev` 复制进 desktop profile，重启 DSH 生效。
 - **当 Node 库用**：`capture` / `pipeline` / `png` 独立导出，不需要 DSH。
-- **平台**：只 Windows 10 + DSH `0.2.2-rc.5`，只认主屏。
+- **平台**：只 Windows 10 + DSH `0.2.3-alpha.4`，只认主屏。
 
 ## 快速开始
 
 > **不是一键安装，也不是全平台承诺。** 本包没有发布到 npm，只提供源码安装；
-> **只保证 Windows 10 + DSH `0.2.2-rc.5`**（见「适用范围」）。
+> **只保证 Windows 10 + DSH `0.2.3-alpha.4`**（见「适用范围」）。
 > 让 AI 照着装：把 [INSTALL.md](./INSTALL.md) 指给它——那份是给机器读的安装单，含前置检查、期望输出和失败分支。
 
 ### 在 DSH 里用
@@ -221,12 +235,12 @@ setInterval(() => {
 
 ## 适用范围
 
-**只在 Windows 10 + DSH 桌面版 `0.2.2-rc.5` 上开发和验证过。** 其它组合请当作未验证，别按"应该能用"预期：
+**只在 Windows 10 + DSH 桌面版 `0.2.3-alpha.4` 上开发和验证过。** 其它组合请当作未验证，别按"应该能用"预期：
 
 | 项 | 状态 |
 |---|---|
 | 操作系统 | **Windows 10** —— 所有实测都在这一台上。Windows 11 用同一套 `ddagrab` / `gdigrab`，没专门验。**macOS 不在计划里**（代码里保留了上游的 `avfoundation` 分支，不验证、不承诺）。Linux 没接（`x11grab` / PipeWire 待补）。 |
-| DSH 版本 | **`0.2.2-rc.5`**（2026-11 的 desktop 包，rc.5 于 2026-11-19 整套重测过）。插件依赖 DSH 内部的 `sessionController` / `tools` / `attachments`，还直接读 `~/.dsh/sessions` 的目录格式；升级后坏掉是正常预期。**rc.5 起多一条：DSH 升级会整体替换托管的 Python 运行时**，`mss`、`pyaudiowpatch` 这类包会一起消失（表现为开窗报「缺少 mss」、黑听报「没有能用的 Python」）——改用独立 Python 并在 `~/.dsh/see-window.json` 写 `python` / `listenPython` 可避开（清单见下一小节）。 |
+| DSH 版本 | **`0.2.3-alpha.4`**（2026-12-07 升级后复验：加载 / 工具 / 客户端半侧 / 悬浮窗 / 听声音；上一版 rc.5 于 2026-11-19 整套重测过）。插件依赖 DSH 内部的 `sessionController` / `tools` / `attachments`，还直接读 `~/.dsh/sessions` 的目录格式；升级后坏掉是正常预期。**rc.5 起多一条：DSH 升级会整体替换托管的 Python 运行时**，`mss`、`pyaudiowpatch` 这类包会一起消失（表现为开窗报「缺少 mss」、黑听报「没有能用的 Python」）——改用独立 Python 并在 `~/.dsh/see-window.json` 写 `python` / `listenPython` 可避开（清单见下一小节）。 |
 | 系统声音 | 验证过，走 WASAPI 回环，抓的是"电脑在放什么"，**不是麦克风**。mac 不做（虚拟声卡也不在计划里）。 |
 | 麦克风输入 | **完全没测过。** `mic.py` 和浮窗里的「麦」按钮是上游带来的，开发期没有可用麦克风，**不知道能不能用**。模型目录按 `--models-dir` → `DSH_ASR_MODELS` → `<DSH_HOME>/asr-models/sherpa` → 旧开发机路径 `D:/asr-local/models-sherpa` 找；**显式目录缺文件会直接报错退出**，不静默回退。窗口从 `~/.dsh/asr.json` 的 `--vad` / `--punct` 反推 sherpa 目录并设成子进程的 `DSH_ASR_MODELS`；找不到时状态行显示原因。 |
 | 性能参考 | （12fps → 800×450）`ddagrab` 0.28 核、`gdigrab` 0.45 核、OBS 虚拟摄像头 0.13 核；测量条件见 [docs/实测.md](./docs/实测.md)。 |
