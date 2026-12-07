@@ -3266,8 +3266,16 @@ class LiveGlass:
                     self._close()
                     return
                 elif kind == "panel_moved" and len(ev) >= 3:
+                    # 用事件里的真实坐标，**不要 `_sync_pos()`**：垫板是跨线程把 Tk 窗
+                    # SetWindowPos 过去的，Tk 自己记的 `winfo_x/y` 可能还停在拖动中途
+                    # 某一帧，读它会把正确坐标覆盖回旧的 —— 用户拖完点【本插件设置】，
+                    # 卡片就按旧位置算偏移（2026-12-07 实报）。这里反过来：把 Tk 记的
+                    # 坐标校准到真实位置，再记账。
                     self._x, self._y = int(ev[1]), int(ev[2])
-                    self._sync_pos()
+                    try:
+                        self.root.geometry(f"+{self._x}+{self._y}")
+                    except Exception:
+                        self._sync_pos()
                     self._save_geometry()
                 elif kind == "panel_wheel" and len(ev) >= 2:
                     n = getattr(self, "_notif", None)
@@ -10445,6 +10453,7 @@ class LiveGlass:
         self._settings = {"win": win, "canvas": c, "cw": 0, "ch": 0, "head": 68,
                           "pos": None, "off": self._settings_offset_saved(),
                           "rows": [], "hits": [], "mode": None, "drag": None,
+                          "moved": False,
                           "bind_rect_abs": None}
         self._settings_bind_active = False   # 新开一张卡：输入框未点中（边框暗、无光标）
         # **只绑 canvas**：canvas 与 Toplevel 同绑 <Button-1> 会一次点击跑两遍，
@@ -11392,6 +11401,7 @@ class LiveGlass:
         try:
             st["win"].geometry(f"+{x}+{y}")
             st["pos"] = (x, y)
+            st["moved"] = True
         except Exception:
             pass
 
@@ -11410,9 +11420,16 @@ class LiveGlass:
             self._settings_write("volume", int(st.get("volume", 100)))
             return
         st["drag"] = None
+        # **只有真拖过才写盘**：点一下卡片（改选项、点标题）也会走到这里，以前它照样把
+        # `settingsCardOffset` 重写一遍 —— 主窗坐标一旦是旧的（拖动后 Tk 记的坐标没校准），
+        # 点一下就把偏移记歪（2026-12-07 实报：拖完折叠条点设置，卡片位置不对）。
+        moved = bool(st.get("moved"))
+        st["moved"] = False
         pos = st.get("pos")
         cw, ch = st.get("cw") or 0, st.get("ch") or 0
         if not pos or not cw or not ch:
+            return
+        if not moved:
             return
         x, y = self._settings_clamp_pos(pos[0], pos[1], cw, ch)
         if (x, y) != (int(pos[0]), int(pos[1])):
