@@ -76,6 +76,14 @@ user32.IsWindow.argtypes = [wintypes.HWND]
 user32.IsWindow.restype = wintypes.BOOL
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindowVisible.restype = wintypes.BOOL
+user32.BeginDeferWindowPos.argtypes = [ctypes.c_int]
+user32.BeginDeferWindowPos.restype = wintypes.HANDLE
+user32.DeferWindowPos.argtypes = [wintypes.HANDLE, wintypes.HWND, wintypes.HWND,
+                                  ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_int, wintypes.UINT]
+user32.DeferWindowPos.restype = wintypes.HANDLE
+user32.EndDeferWindowPos.argtypes = [wintypes.HANDLE]
+user32.EndDeferWindowPos.restype = wintypes.BOOL
 
 
 def panel_image(width: int, height: int, slab, bubble=None,
@@ -349,16 +357,34 @@ class CollapsedPanel(core.CollapsedStrip):
         vh = user32.GetSystemMetrics(core.SM_CYVIRTUALSCREEN)
         left = max(vx, min(left, max(vx, vx + vw - w)))
         top = max(vy, min(top, max(vy, vy + vh - h)))
+        flags = core.SWP_NOSIZE | core.SWP_NOACTIVATE | SWP_NOZORDER
+        # 两扇窗**一次批量提交**（DeferWindowPos + EndDeferWindowPos）：分开两次
+        # SetWindowPos 时先到的那扇会领先 1~2 帧 —— 快速拖动看到的就是「垫板跟手、
+        # 文字/图标在后面追」（2026-12-07 实报）。批量失败再退回逐扇移动。
+        hdwp = user32.BeginDeferWindowPos(2 if self.tk_hwnd else 1)
+        if hdwp:
+            hdwp = user32.DeferWindowPos(hdwp, self._hwnd, None, left, top, 0, 0, flags)
+            if hdwp and self.tk_hwnd:
+                hdwp = user32.DeferWindowPos(hdwp, self.tk_hwnd, None, left, top, 0, 0, flags)
+            if hdwp:
+                user32.EndDeferWindowPos(hdwp)
+                return
         user32.SetWindowPos(self._hwnd, None, left, top, 0, 0,
-                            core.SWP_NOSIZE | core.SWP_NOACTIVATE
-                            | SWP_NOZORDER | SWP_ASYNCWINDOWPOS)
+                            flags | SWP_ASYNCWINDOWPOS)
         self._follow_tk(left, top)
 
     def _follow_tk(self, left: int, top: int) -> None:
+        """把 Tk 内容窗拽到同一坐标。**同步**（不带 SWP_ASYNCWINDOWPOS）。
+
+        异步投递会让 Tk 窗比垫板晚 1~2 帧：快速拖动时看到的就是「垫板跟手、文字/图标
+        在后面追」（2026-12-07 用户实报；实测 6600 px/s 下 14.6% 的采样点错位 ≥2px、
+        最大 60px）。垫板拖动期间 Tk 线程是空闲的，同步 SetWindowPos 通常 1ms 内返回；
+        要等也只等它一下 —— 等它，正是为了两扇窗在同一帧里到位。
+        """
         if self.tk_hwnd:
             user32.SetWindowPos(self.tk_hwnd, None, left, top, 0, 0,
                                 core.SWP_NOSIZE | core.SWP_NOACTIVATE
-                                | SWP_NOZORDER | SWP_ASYNCWINDOWPOS)
+                                | SWP_NOZORDER)
 
     def _end_drag(self) -> None:
         if not self._drag:

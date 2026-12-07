@@ -13599,7 +13599,15 @@ class LiveGlass:
                 if (abs(nx - getattr(self, "_applied_x", nx)) < 2
                         and abs(ny - getattr(self, "_applied_y", ny)) < 2):
                     return
-            self.root.geometry(f"+{nx}+{ny}")
+            if self._collapsed and self._two_window_mode():
+                # 两窗模式：内容窗也走 SetWindowPos，和垫板在同一个鼠标事件里到位。
+                # `root.geometry` 要排进 Tcl 队列，快速拖时垫板先走、文字/图标在后面追
+                # （2026-12-07 实报；垫板走的是 SetWindowPos，见 collapsed_panel.move_to）。
+                # 松手时 _release 还会再发一次 geometry，把 Tk 记的坐标校准回真实位置。
+                self._x, self._y = nx, ny
+                self._place_now()
+            else:
+                self.root.geometry(f"+{nx}+{ny}")
             self._applied_x, self._applied_y = nx, ny
             if self._collapsed:
                 self._move_collapsed_backdrop(nx, ny)
