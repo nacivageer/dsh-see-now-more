@@ -3307,6 +3307,16 @@ class LiveGlass:
             r = panel.rect()
             if r and (r[0], r[1]) != (int(x), int(y)):
                 panel.move_to(int(x), int(y), sync=True)
+                if TRACE:
+                    r2 = panel.rect()
+                    print("[panel-follow] miss", (r[0], r[1]),
+                          "->", (int(x), int(y)),
+                          "retry", (r2[0], r2[1]) if r2 else None,
+                          time.strftime("%H:%M:%S"), flush=True)
+                    if r2 and (r2[0], r2[1]) != (int(x), int(y)):
+                        print("[panel-follow] still miss",
+                              (r2[0], r2[1]), "->", (int(x), int(y)),
+                              time.strftime("%H:%M:%S"), flush=True)
         except Exception as exc:
             print("[panel] follow failed:", repr(exc), flush=True)
 
@@ -13616,6 +13626,11 @@ class LiveGlass:
             pass
 
     def _press(self, e):
+        # 每次按下都清掉上一把的拖动目标。点一下（没走到底下的拖动分支）时
+        # `_release` 会读 `_drag_target`；它若残留着上一把拖动的目标，松手就把
+        # 窗搬回上一次拖动的位置（2026-12-07 日志实锤：点设置按钮后主窗被搬回
+        # 23:03:50 的位置，来回跳了三次）。
+        self._drag_target = None
         # 点在折叠条上 = 点在这对窗上：先让垫板跟上（两窗模式下 Tk 被激活时
         # 垫板不会自己动，见 `_raise_strip_pair`）。
         self._raise_strip_pair()
@@ -13708,6 +13723,17 @@ class LiveGlass:
         # 否则窗一被激活，Tk 把焦点还给它，输入框就自己展开（用户实报）。
         # 只在这一支里收：拖边缩放要按当前窗口高度算起点，半路塌掉 46px 会把拖拽算歪。
         self._blur_input()
+        if TRACE:
+            try:
+                _fg = int(_u.GetForegroundWindow() or 0)
+            except Exception:
+                _fg = 0
+            print("[press]", (int(e.x_root), int(e.y_root)),
+                  f"fg={_fg} tk={self._hwnd_root()} "
+                  f"collapsed={self._collapsed} topmost={self._topmost_on}",
+                  time.strftime("%H:%M:%S"), flush=True)
+            self._trace_press_at = time.perf_counter()
+            self._trace_moves = 0
         self._drag = (e.x_root - self.root.winfo_x(),
                       e.y_root - self.root.winfo_y())
         # **每次按下都要清掉上一次的拖动目标**：没有鼠标移动的点击（松手事件照样来）
@@ -13770,6 +13796,13 @@ class LiveGlass:
                     self._preview_resize(nw, nh)
             return
         if self._drag:
+            if TRACE:
+                self._trace_moves = getattr(self, "_trace_moves", 0) + 1
+                _t0p = getattr(self, "_trace_press_at", 0.0)
+                if self._trace_moves == 1 and _t0p:
+                    print("[motion] first %.1fms"
+                          % ((time.perf_counter() - _t0p) * 1000),
+                          time.strftime("%H:%M:%S"), flush=True)
             # 记一次"真的拖过"：`_edit_title` 靠它把「拖完再点一下」排除在双击之外。
             pr = getattr(self, "_press_root", None)
             if pr and max(abs(e.x_root - pr[0]), abs(e.y_root - pr[1])) > 3:
@@ -13804,10 +13837,20 @@ class LiveGlass:
             self._applied_x, self._applied_y = nx, ny
             if self._collapsed:
                 self._move_collapsed_backdrop(nx, ny)
+                _t0f = time.perf_counter()
                 self._panel_follow(nx, ny)
+                if TRACE:
+                    _dtf = (time.perf_counter() - _t0f) * 1000
+                    if _dtf > 20:
+                        print("[motion] panel_follow %.1fms" % _dtf,
+                              time.strftime("%H:%M:%S"), flush=True)
 
     def _release(self, e):
         t0 = time.perf_counter()
+        if TRACE and getattr(self, "_drag", None):
+            print("[release]", f"moves={getattr(self, '_trace_moves', 0)}",
+                  "%.0fms" % ((t0 - getattr(self, "_trace_press_at", t0)) * 1000),
+                  time.strftime("%H:%M:%S"), flush=True)
         if getattr(self, "_feed_sel_drag", False):
             self._sel_finish()
             return
@@ -13864,9 +13907,16 @@ class LiveGlass:
                       flush=True)
             return
         # 拖动结束：恢复抓屏线程，让它按新位置重新抓背景
+        # **只有本次按下真的进入过拖动才校准**：点一下时 `_drag_target` 可能残留
+        # 上一把的值，拿它搬窗就是把窗拽回旧位置（2026-12-07 实锤）。
+        had_drag = getattr(self, "_drag", None) is not None
         target = getattr(self, "_drag_target", None)
+        if TRACE and (had_drag or target is not None):
+            print("[release-tail]", f"had_drag={had_drag} target={target}",
+                  time.strftime("%H:%M:%S"), flush=True)
         self._drag = None
-        if target is not None and self._collapsed:
+        self._drag_target = None
+        if had_drag and target is not None and self._collapsed:
             try:                       # 合并/死区可能吞掉最后几帧，松手补到最终位置
                 self._set_tk_pos(target[0], target[1])
                 self._panel_follow(target[0], target[1])

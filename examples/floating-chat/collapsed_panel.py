@@ -16,12 +16,17 @@ KEY（`-transparentcolor`），抠掉的地方正好露出垫板。
   `SWP_ASYNCWINDOWPOS` 跟上（不抢焦点、不阻塞 Tk 主线程）。
 """
 import ctypes
+import os
 import time
 from ctypes import wintypes
 
 from PIL import Image, ImageDraw
 
 import collapsed_strip as core
+
+# 拖动链路的调试 trace（`DSH_SEE_TRACE=1` 才开）：按下时的前台句柄、capture 有没有
+# 拿到/被谁抢、第一帧 mousemove 距按下的毫秒数、跨线程批量移动的耗时与落点。
+TRACE = os.environ.get("DSH_SEE_TRACE") == "1"
 
 user32 = core.user32
 
@@ -376,6 +381,16 @@ class CollapsedPanel(core.CollapsedStrip):
         user32.GetCursorPos(ctypes.byref(pt))
         self._drag = (pt.x, pt.y, rc.left, rc.top)
         user32.SetCapture(self._hwnd)
+        if TRACE:
+            try:
+                _ok = int(user32.GetCapture() or 0) == int(self._hwnd)
+            except Exception:
+                _ok = False
+            print("[pcap]", "ok=", _ok,
+                  "%.1fms" % ((time.perf_counter()
+                               - getattr(self, "_trace_down_at",
+                                         time.perf_counter())) * 1000),
+                  time.strftime("%H:%M:%S"), flush=True)
         # 告诉 Tk 那边「开始拖了」：设置卡要立刻关掉（旧版 Tk 折叠条就是这么做的）。
         # 卡片是按「相对悬浮窗」记位置的；窗被拖走而卡片不动，那个相对量就变了。
         self._queue_event(("panel_drag_start",))
@@ -383,6 +398,7 @@ class CollapsedPanel(core.CollapsedStrip):
     def _drag_move(self) -> None:
         if not self._drag:
             return
+        _t0 = time.perf_counter()
         sx, sy, x0, y0 = self._drag
         pt = wintypes.POINT()
         user32.GetCursorPos(ctypes.byref(pt))
@@ -410,6 +426,10 @@ class CollapsedPanel(core.CollapsedStrip):
         if not moved:
             self._follow_tk(left, top)
             user32.SetWindowPos(self._hwnd, None, left, top, 0, 0, flags)
+            if TRACE:
+                print("[pdrag] fallback %.1fms"
+                      % ((time.perf_counter() - _t0) * 1000),
+                      time.strftime("%H:%M:%S"), flush=True)
             return
         # 批量成功也要核一眼：跨线程那扇偶尔只跟上一半（EndDeferWindowPos 不报错），
         # 剩下一扇留在原地，松手时才被强行对齐 —— 看到的就是「拖完莫名弹回去」。
@@ -417,7 +437,22 @@ class CollapsedPanel(core.CollapsedStrip):
             rc = wintypes.RECT()
             if (user32.GetWindowRect(self.tk_hwnd, ctypes.byref(rc))
                     and (rc.left, rc.top) != (left, top)):
+                if TRACE:
+                    print("[pdrag] tk miss", (int(rc.left), int(rc.top)),
+                          "->", (left, top), time.strftime("%H:%M:%S"), flush=True)
                 self._follow_tk(left, top)
+        # 垫板自己也核一眼：EndDeferWindowPos 报成功不等于两扇都到位。
+        if TRACE and self._hwnd:
+            rc2 = wintypes.RECT()
+            if (user32.GetWindowRect(self._hwnd, ctypes.byref(rc2))
+                    and (rc2.left, rc2.top) != (left, top)):
+                print("[pdrag] self miss", (int(rc2.left), int(rc2.top)),
+                      "->", (left, top), time.strftime("%H:%M:%S"), flush=True)
+        if TRACE:
+            _dt = (time.perf_counter() - _t0) * 1000
+            if _dt > 20:
+                print("[pdrag] slow %.1fms" % _dt,
+                      time.strftime("%H:%M:%S"), flush=True)
 
     def _follow_tk(self, left: int, top: int) -> None:
         """把 Tk 内容窗拽到同一坐标。**同步**（不带 SWP_ASYNCWINDOWPOS）。
@@ -440,6 +475,9 @@ class CollapsedPanel(core.CollapsedStrip):
         # 会把主窗搬回上一把的位置（2026-12-07 日志实锤）。
         try:
             if int(user32.GetCapture() or 0) != int(self._hwnd):
+                if TRACE:
+                    print("[pend] capture not mine",
+                          time.strftime("%H:%M:%S"), flush=True)
                 self._drag = None
                 return
         except Exception:
@@ -448,6 +486,13 @@ class CollapsedPanel(core.CollapsedStrip):
         user32.ReleaseCapture()
         rc = wintypes.RECT()
         user32.GetWindowRect(self._hwnd, ctypes.byref(rc))
+        if TRACE:
+            print("[pup]", f"moves={getattr(self, '_trace_moves', 0)}",
+                  "%.0fms" % ((time.perf_counter()
+                               - getattr(self, "_trace_down_at",
+                                         time.perf_counter())) * 1000),
+                  f"at=({int(rc.left)},{int(rc.top)})",
+                  time.strftime("%H:%M:%S"), flush=True)
         # 拖完把垫板压回 Tk 下面：拖动过程的 SetWindowPos 可能把 z 序打乱
         self._set_topmost()
         self._queue_event(("panel_moved", rc.left, rc.top))
@@ -462,7 +507,23 @@ class CollapsedPanel(core.CollapsedStrip):
             # 点在垫板上 = 点在这对窗上：先把它俩一起抬到普通窗口最前，
             # 再决定是拖动还是 ▾/✕。置顶关着时垫板刚被这一下点活，
             # 这一步再把焦点交给 Tk 内容窗。
+            if TRACE:
+                self._trace_down_at = time.perf_counter()
+                self._trace_last_move = None
+                self._trace_moves = 0
+                try:
+                    _fg = int(user32.GetForegroundWindow() or 0)
+                except Exception:
+                    _fg = 0
+                print("[pdown]", f"fg={_fg} tk={int(self.tk_hwnd or 0)} "
+                      f"me={int(self._hwnd or 0)} topmost={self._tk_topmost()}",
+                      time.strftime("%H:%M:%S"), flush=True)
+            _t0r = time.perf_counter()
             self._raise_pair()
+            if TRACE:
+                print("[pdown] raise_pair %.1fms"
+                      % ((time.perf_counter() - _t0r) * 1000),
+                      time.strftime("%H:%M:%S"), flush=True)
             x = ctypes.c_short(lparam & 0xFFFF).value
             y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
             hit = self._hit(x, y)
@@ -475,6 +536,20 @@ class CollapsedPanel(core.CollapsedStrip):
             self._end_drag()
             return 0
         if msg == 0x0200:          # WM_MOUSEMOVE
+            if self._drag and TRACE:
+                now = time.perf_counter()
+                self._trace_moves = getattr(self, "_trace_moves", 0) + 1
+                if self._trace_moves == 1:
+                    print("[pmove] first %.1fms"
+                          % ((now - getattr(self, "_trace_down_at", now)) * 1000),
+                          time.strftime("%H:%M:%S"), flush=True)
+                _prev = getattr(self, "_trace_last_move", None)
+                if _prev is not None:
+                    _gap = now - _prev
+                    if _gap > 0.08:
+                        print("[pmove] gap %.0fms" % (_gap * 1000),
+                              time.strftime("%H:%M:%S"), flush=True)
+                self._trace_last_move = now
             self._drag_move()
             return 0
         if msg == 0x020A:          # WM_MOUSEWHEEL
@@ -495,6 +570,13 @@ class CollapsedPanel(core.CollapsedStrip):
             self._end_drag()
             return 0
         if msg == 0x0215:          # WM_CAPTURECHANGED
+            if TRACE and self._drag:
+                try:
+                    _fg = int(user32.GetForegroundWindow() or 0)
+                except Exception:
+                    _fg = 0
+                print("[pcap-loss]", f"fg={_fg}", time.strftime("%H:%M:%S"),
+                      flush=True)
             self._drag = None
             return 0
         if msg == core.WM_TIMER:
