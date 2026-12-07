@@ -3223,6 +3223,21 @@ class LiveGlass:
             except Exception:
                 pass
 
+    def _set_tk_pos(self, x, y) -> None:
+        """把 Tk 记的坐标校准到 (x,y) —— **带上尺寸**。
+
+        这台机器上纯位置的 `geometry("+x+y")` 有时不落进 Tk 的 wm 记录（同
+        `_place_now` 注释里那条「纯尺寸请求被忽略」），之后光标定时器 / 卡片
+        重画一刷队列，Tk 就把旧记录（拖动前的位置）套回主窗 —— 表现是松手后
+        弹回原位。带上当前尺寸再发一次，Tk 才会真的更新记录。
+        """
+        try:
+            w = max(1, int(self.root.winfo_width()))
+            h = max(1, int(self.root.winfo_height()))
+            self.root.geometry(f"{w}x{h}+{int(x)}+{int(y)}")
+        except Exception:
+            pass
+
     def _hold_pos(self, x, y, tries: int = 3) -> None:
         """松手后 60/180/420ms 各核一次位置：有东西把窗拉回旧位置就搬回来。
 
@@ -3242,7 +3257,7 @@ class LiveGlass:
                               "->", (int(x), int(y)), flush=True)
                         self._x, self._y = int(x), int(y)
                         try:
-                            self.root.geometry(f"+{x}+{y}")
+                            self._set_tk_pos(x, y)
                         except Exception:
                             pass
                         self._place_now()
@@ -3324,7 +3339,7 @@ class LiveGlass:
                     # 坐标校准到真实位置，再记账。
                     self._x, self._y = int(ev[1]), int(ev[2])
                     try:
-                        self.root.geometry(f"+{self._x}+{self._y}")
+                        self._set_tk_pos(self._x, self._y)
                     except Exception:
                         self._sync_pos()
                     self._save_geometry()
@@ -10535,7 +10550,7 @@ class LiveGlass:
         # 拖动刚结束时 Tk 的 `winfo` 可能还是拖动前的位置，建 Toplevel 会把它拉回去。
         self._sync_pos_real()
         try:
-            self.root.geometry(f"+{self._x}+{self._y}")
+            self._set_tk_pos(self._x, self._y)
         except Exception:
             pass
         self._close_settings()
@@ -13801,7 +13816,7 @@ class LiveGlass:
         self._drag = None
         if target is not None and self._collapsed:
             try:                       # 合并/死区可能吞掉最后几帧，松手补到最终位置
-                self.root.geometry(f"+{target[0]}+{target[1]}")
+                self._set_tk_pos(target[0], target[1])
                 self._panel_follow(target[0], target[1])
             except Exception:
                 pass
