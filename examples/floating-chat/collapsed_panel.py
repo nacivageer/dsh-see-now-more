@@ -305,12 +305,13 @@ class CollapsedPanel(core.CollapsedStrip):
         # 基类 resize 时 hWndInsertAfter=None 会把垫板顶到最前，这里再压回 Tk 下面
         self._set_topmost()
 
-    def move_to(self, x: int, y: int) -> None:
+    def move_to(self, x: int, y: int, sync: bool = False) -> None:
         if not self._hwnd:
             return
-        user32.SetWindowPos(self._hwnd, None, int(x), int(y), 0, 0,
-                            core.SWP_NOSIZE | core.SWP_NOACTIVATE
-                            | SWP_NOZORDER | SWP_ASYNCWINDOWPOS)
+        flags = core.SWP_NOSIZE | core.SWP_NOACTIVATE | SWP_NOZORDER
+        if not sync:
+            flags |= SWP_ASYNCWINDOWPOS
+        user32.SetWindowPos(self._hwnd, None, int(x), int(y), 0, 0, flags)
 
     def behind(self) -> None:
         if not self._hwnd:
@@ -361,17 +362,25 @@ class CollapsedPanel(core.CollapsedStrip):
         # 两扇窗**一次批量提交**（DeferWindowPos + EndDeferWindowPos）：分开两次
         # SetWindowPos 时先到的那扇会领先 1~2 帧 —— 快速拖动看到的就是「垫板跟手、
         # 文字/图标在后面追」（2026-12-07 实报）。批量失败再退回逐扇移动。
+        moved = False
         hdwp = user32.BeginDeferWindowPos(2 if self.tk_hwnd else 1)
         if hdwp:
             hdwp = user32.DeferWindowPos(hdwp, self._hwnd, None, left, top, 0, 0, flags)
             if hdwp and self.tk_hwnd:
                 hdwp = user32.DeferWindowPos(hdwp, self.tk_hwnd, None, left, top, 0, 0, flags)
             if hdwp:
-                user32.EndDeferWindowPos(hdwp)
-                return
-        user32.SetWindowPos(self._hwnd, None, left, top, 0, 0,
-                            flags | SWP_ASYNCWINDOWPOS)
-        self._follow_tk(left, top)
+                moved = bool(user32.EndDeferWindowPos(hdwp))
+        if not moved:
+            self._follow_tk(left, top)
+            user32.SetWindowPos(self._hwnd, None, left, top, 0, 0, flags)
+            return
+        # 批量成功也要核一眼：跨线程那扇偶尔只跟上一半（EndDeferWindowPos 不报错），
+        # 剩下一扇留在原地，松手时才被强行对齐 —— 看到的就是「拖完莫名弹回去」。
+        if self.tk_hwnd:
+            rc = wintypes.RECT()
+            if (user32.GetWindowRect(self.tk_hwnd, ctypes.byref(rc))
+                    and (rc.left, rc.top) != (left, top)):
+                self._follow_tk(left, top)
 
     def _follow_tk(self, left: int, top: int) -> None:
         """把 Tk 内容窗拽到同一坐标。**同步**（不带 SWP_ASYNCWINDOWPOS）。

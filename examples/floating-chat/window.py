@@ -3216,11 +3216,16 @@ class LiveGlass:
                 pass
 
     def _panel_follow(self, x, y) -> None:
-        """Tk 自己拖动时把垫板挪到同一坐标（垫板用异步 SetWindowPos，不卡 Tk）。"""
+        """Tk 自己拖动时把垫板挪到同一坐标。
+
+        **同步**（`sync=True`）：异步投递会让垫板晚 1~2 帧；拖动期间 Tk 线程本来就在
+        等这个调用返回，同步只等垫板线程一下（通常 1ms 内）。松手前两扇已在同一坐标，
+        就不会出现「拖完被强行对齐」的弹跳。
+        """
         panel = getattr(self, "_panel", None)
         if panel is not None:
             try:
-                panel.move_to(int(x), int(y))
+                panel.move_to(int(x), int(y), sync=True)
             except Exception:
                 pass
 
