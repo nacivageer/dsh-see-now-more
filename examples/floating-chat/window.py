@@ -3238,15 +3238,21 @@ class LiveGlass:
         except Exception:
             pass
 
-    def _hold_pos(self, x, y, tries: int = 3) -> None:
-        """松手后 60/180/420ms 各核一次位置：有东西把窗拉回旧位置就搬回来。
+    def _hold_pos(self, x, y, tries: int = 2) -> None:
+        """松手后 60/180ms 各核一次位置：有东西把窗拉回旧位置就搬回来。
 
         2026-12-07 用户实报：设置页开着时拖完折叠条，松手会弹回拖动前的位置。
-        原因还没坐实（Tk 重排 / 卡片销毁那一拍把 wm 记录套回去之类），这里的三个
-        延迟点先把症状挡住；真在拖（`_drag` 有值）就跳过，免得和用户抢。
+        **每次排新的兜底要作废旧的那批**（`_hold_at` 戳）：连着拖两把时，
+        第一把的 180ms 检查会看到第二把把窗挪走了，照着旧目标搬回来 —— 反而
+        制造出「弹回」的假象（日志里 (416,448) ↔ (373,989) 那种来回就是它）。
         """
+        stamp = time.time()
+        self._hold_at = stamp
+
         def check(left):
             try:
+                if getattr(self, "_hold_at", 0) != stamp:
+                    return                      # 之后的拖动又排了新兜底：旧的作废
                 if getattr(self, "_drag", None) or not self._collapsed:
                     return
                 hwnd = self._hwnd_root()
@@ -3254,7 +3260,8 @@ class LiveGlass:
                 if hwnd and _u.GetWindowRect(hwnd, ctypes.byref(rc)):
                     if (int(rc.left), int(rc.top)) != (int(x), int(y)):
                         print("[drag] hold back", (int(rc.left), int(rc.top)),
-                              "->", (int(x), int(y)), flush=True)
+                              "->", (int(x), int(y)),
+                              time.strftime("%H:%M:%S"), flush=True)
                         self._x, self._y = int(x), int(y)
                         try:
                             self._set_tk_pos(x, y)
@@ -3264,8 +3271,7 @@ class LiveGlass:
                         self._panel_follow(x, y)
             finally:
                 if left > 1:
-                    self.root.after(180 if left == 3 else 240,
-                                    lambda: check(left - 1))
+                    self.root.after(120, lambda: check(left - 1))
         try:
             self.root.after(60, lambda: check(tries))
         except Exception:
@@ -3381,7 +3387,8 @@ class LiveGlass:
                                         or self._panel.dragging())
                         if not dragging:
                             self._panel_sync_at = now
-                            print("[panel] resync", p_pos, "->", tk_pos, flush=True)
+                            print("[panel] resync", p_pos, "->", tk_pos,
+                                  time.strftime("%H:%M:%S"), flush=True)
                             self._panel.move_to(tk_pos[0], tk_pos[1], sync=True)
                 except Exception as exc:
                     print("[panel] resync check failed:", repr(exc), flush=True)
@@ -13662,6 +13669,10 @@ class LiveGlass:
         self._blur_input()
         self._drag = (e.x_root - self.root.winfo_x(),
                       e.y_root - self.root.winfo_y())
+        # **每次按下都要清掉上一次的拖动目标**：没有鼠标移动的点击（松手事件照样来）
+        # 会走到 `_release`，那里若还留着上一把的 `_drag_target`，就会把窗搬回上一次
+        # 拖动的位置 —— 用户看到的是「点一下就弹回原位」（2026-12-07 实报）。
+        self._drag_target = None
         self._press_root = (e.x_root, e.y_root)
         self._applied_x = self.root.winfo_x()
         self._applied_y = self.root.winfo_y()
