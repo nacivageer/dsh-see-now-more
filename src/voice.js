@@ -22,6 +22,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { createHostTts, HOST_VOICE_SPEC } from './host-tts.js';
 import { emitSpeech, emitSpoken, lastSpeech, onSpeech, speechSubscribers } from './speech.js';
 
 /**
@@ -39,19 +40,75 @@ const attached = new Map();
 const pending = new Map();
 
 /**
- * 读 `~/.dsh/voice.json` 里的 `adapter`，或者环境变量 `DSH_VOICE_ADAPTER`。
- * **只读"装哪个适配器"这一个字段** —— 音色、语速、引擎路径都是适配器自己的事。
+ * 宿主 TTS 服务（`ctx.textToSpeech`）—— 由 `index.js` 在 apply 时注入一个 getter。
+ *
+ * 为什么用 getter 而不是直接存服务：profile 的 bundle 顺序里 read-aloud 可能排在
+ * see-now 后面（这台机器上就是），apply 那一刻服务还没注册；而且用户可以在插件页
+ * 随时关掉它。每次要用时现取，才对得上「关掉就是没声音」。
  */
-export function configuredVoiceAdapter(env = process.env) {
-  const fromEnv = String(env.DSH_VOICE_ADAPTER ?? '').trim();
-  if (fromEnv) return fromEnv;
+let hostVoiceGetter = null;
+
+/** 注册宿主 TTS 的取法（`index.js` 只调一次）。 */
+export function provideHostVoice(getter) {
+  hostVoiceGetter = typeof getter === 'function' ? getter : null;
+}
+
+function hostVoiceService() {
+  try { return hostVoiceGetter?.() ?? null; } catch { return null; }
+}
+
+/**
+ * 宿主 TTS 当前状态（status / 检查卡片用；不抛）。
+ * @returns {{ok:boolean, reason?:string, voice?:string, voices?:string[], sampleRate?:number, provider?:string, maxCharacters?:number}}
+ */
+export function hostVoiceStatus(env = process.env) {
+  return createHostTts({ getService: hostVoiceService, env }).status();
+}
+
+/** 读 `~/.dsh/voice.json`（和 `dsh-watch-together` 共用同一份）；读不到 / 坏了都当没配。 */
+function voiceConfig(env = process.env) {
   const home = env.DSH_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.dsh');
   try {
     const cfg = JSON.parse(readFileSync(join(home, 'voice.json'), 'utf8'));
-    const spec = String(cfg?.adapter ?? '').trim();
-    if (spec) return spec;
-  } catch { /* 没配就算了：这是可选能力 */ }
-  return null;
+    return cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg : null;
+  } catch {
+    return null;   // 没配就算了：这是可选能力
+  }
+}
+
+/**
+ * 声音从哪来：外部适配器还是 **DSH 宿主自己的 TTS**（2026-12-09）。
+ *
+ * `voice.json` 的形状（和陪看共用，所以宿主这一档用独立键，**不占 `adapter`** ——
+ * 陪看会把 `adapter` 当模块路径 import，塞 `"dsh"` 这种哨兵值会让它报 import failed）：
+ *
+ * ```json
+ * { "adapter": "C:/…/voice-edge-tts.mjs" }   // 外部适配器（旧行为）
+ * { "host": "dsh" }                          // DSH 内置朗读服务（ctx.textToSpeech）
+ * ```
+ *
+ * 优先 `DSH_VOICE_ADAPTER` 环境变量：那是给测试 / 临时换档用的显式覆盖。
+ *
+ * @returns {{kind:'host', id:string}|{kind:'adapter', spec:string}|null}
+ */
+export function configuredVoiceSource(env = process.env) {
+  const fromEnv = String(env.DSH_VOICE_ADAPTER ?? '').trim();
+  if (fromEnv) return { kind: 'adapter', spec: fromEnv };
+  const cfg = voiceConfig(env);
+  const host = String(cfg?.host ?? '').trim();
+  if (host) return { kind: 'host', id: host };
+  const spec = String(cfg?.adapter ?? '').trim();
+  return spec ? { kind: 'adapter', spec } : null;
+}
+
+/**
+ * 读 `~/.dsh/voice.json` 里的 `adapter`（外部适配器路径或包名）。
+ * **只读"装哪个适配器"这一个字段** —— 音色、语速、引擎路径都是适配器自己的事。
+ * 宿主内置那一档返回 `null`：它没有模块路径可指（要判档用 `configuredVoiceSource()`）。
+ */
+export function configuredVoiceAdapter(env = process.env) {
+  const source = configuredVoiceSource(env);
+  return source?.kind === 'adapter' ? source.spec : null;
 }
 
 /**
@@ -66,12 +123,9 @@ export function configuredVoiceAdapter(env = process.env) {
  * `attach(api, options)`。**老适配器不受影响**：它们本来就只接一个参数。
  */
 export function configuredVoiceOptions(env = process.env) {
-  const home = env.DSH_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.dsh');
-  try {
-    const cfg = JSON.parse(readFileSync(join(home, 'voice.json'), 'utf8'));
-    const opts = cfg?.options;
-    return opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : null;
-  } catch { return null; }
+  const cfg = voiceConfig(env);
+  const opts = cfg?.options;
+  return opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : null;
 }
 
 /** `D:/code/x.mjs`、`./x.mjs`、`/opt/x.mjs` 当路径；`my-voice-adapter` 当包名 */
@@ -123,6 +177,47 @@ export function lastVoiceErrorSpec() {
 }
 
 /**
+ * 已经 import 好的适配器（或宿主 TTS 那种内置对象）共用的挂载流程：
+ * 调 `attach(api, options)`、记订阅、成功清错、失败精确退订。
+ *
+ * @param {string} key 已挂载表里的键（外部适配器是路径，宿主 TTS 是 `dsh-host`）
+ * @param {{attach?:Function, default?:Function, adapterName?:string}} mod
+ */
+async function mountAdapter(key, mod, { log = () => {}, options = null } = {}) {
+  const attach = mod?.attach ?? mod?.default;
+  if (typeof attach !== 'function') {
+    const reason = 'module does not export attach(api) (or a default function)';
+    log(`[voice] ${key}: ${reason}`);
+    lastError = reason; lastErrorSpec = key; return { ok: false, reason };
+  }
+
+  const subscriptions = new Set();
+  try {
+    const detach = await attach(trackedApi({
+      onSpeech, speechSubscribers, emitSpeech, emitSpoken, lastSpeech,
+    }, subscriptions), options ?? {});
+    attached.set(key, {
+      detach: typeof detach === 'function' ? detach : null,
+      subscriptions,
+    });
+    // 模块没有自报名字时用路径末段 —— `attach.name` 永远是 "attach"，没有信息量
+    const name = String(mod?.adapterName ?? key).split(/[\\/]/).filter(Boolean).pop() || key;
+    log(`[voice] adapter attached: ${name}`);
+    lastError = null; lastErrorSpec = null;                       // 成功了就别再报旧错
+    return { ok: true, name };
+  } catch (e) {
+    // attach 可能已经订阅后才抛。只返回失败还不够：那些订阅还挂在总线上，
+    // 这里精确退订，不碰其他订阅者。
+    for (const off of [...subscriptions]) {
+      try { off(); } catch { /* 退订本身失败也要继续清 */ }
+    }
+    const reason = `attach failed: ${String(e?.message ?? e).slice(0, 200)}`;
+    log(`[voice] ${key}: ${reason}`);
+    lastError = reason; lastErrorSpec = key; return { ok: false, reason };
+  }
+}
+
+/**
  * 挂载一个外部适配器。**核心只做 dynamic import，不内置任何引擎**。
  *
  * @param {string} spec 模块名或文件路径
@@ -144,38 +239,7 @@ export async function loadVoiceAdapter(spec, { log = () => {}, options = null } 
       log(`[voice] ${raw}: ${reason}`);
       lastError = reason; lastErrorSpec = raw; return { ok: false, reason };
     }
-
-    const attach = mod?.attach ?? mod?.default;
-    if (typeof attach !== 'function') {
-      const reason = 'module does not export attach(api) (or a default function)';
-      log(`[voice] ${raw}: ${reason}`);
-      lastError = reason; lastErrorSpec = raw; return { ok: false, reason };
-    }
-
-    const subscriptions = new Set();
-    try {
-      const detach = await attach(trackedApi({
-        onSpeech, speechSubscribers, emitSpeech, emitSpoken, lastSpeech,
-      }, subscriptions), options ?? {});
-      attached.set(raw, {
-        detach: typeof detach === 'function' ? detach : null,
-        subscriptions,
-      });
-      // 模块没有自报名字时用路径末段 —— `attach.name` 永远是 "attach"，没有信息量
-      const name = String(mod?.adapterName ?? raw).split(/[\\/]/).filter(Boolean).pop() || raw;
-      log(`[voice] adapter attached: ${name}`);
-      lastError = null; lastErrorSpec = null;                       // 成功了就别再报旧错
-      return { ok: true, name };
-    } catch (e) {
-      // attach 可能已经订阅后才抛。只返回失败还不够：那些订阅还挂在总线上，
-      // 这里精确退订，不碰其他订阅者。
-      for (const off of [...subscriptions]) {
-        try { off(); } catch { /* 退订本身失败也要继续清 */ }
-      }
-      const reason = `attach failed: ${String(e?.message ?? e).slice(0, 200)}`;
-      log(`[voice] ${raw}: ${reason}`);
-      lastError = reason; lastErrorSpec = raw; return { ok: false, reason };
-    }
+    return mountAdapter(raw, mod, { log, options });
   })();
 
   pending.set(raw, work);
@@ -186,11 +250,35 @@ export async function loadVoiceAdapter(spec, { log = () => {}, options = null } 
   }
 }
 
+/**
+ * 挂载宿主 TTS（`voice.json` 的 `host: "dsh"`）。失败原因会进 `lastError`，
+ * 由 status / 检查卡片读出来 —— 「插件页没开朗读」「没登录」都不该让用户去猜。
+ */
+export async function loadHostVoice({ env = process.env, log = () => {}, options = null } = {}) {
+  if (attached.has(HOST_VOICE_SPEC)) return { ok: true, cached: true, name: HOST_VOICE_SPEC };
+  if (pending.has(HOST_VOICE_SPEC)) return pending.get(HOST_VOICE_SPEC);
+
+  const work = (async () => {
+    const adapter = createHostTts({ getService: hostVoiceService, env, log });
+    return mountAdapter(HOST_VOICE_SPEC, adapter, { log, options });
+  })();
+
+  pending.set(HOST_VOICE_SPEC, work);
+  try {
+    return await work;
+  } finally {
+    pending.delete(HOST_VOICE_SPEC);
+  }
+}
+
 /** 按配置挂载（没配就是 no-op）。**这是核心唯一碰声音的地方**。 */
 export async function attachConfiguredVoice({ env = process.env, log = () => {} } = {}) {
-  const spec = configuredVoiceAdapter(env);
-  if (!spec) return { ok: false, reason: 'not-configured' };
-  return loadVoiceAdapter(spec, { log, options: configuredVoiceOptions(env) });
+  const source = configuredVoiceSource(env);
+  if (!source) return { ok: false, reason: 'not-configured' };
+  if (source.kind === 'host') {
+    return loadHostVoice({ env, log, options: configuredVoiceOptions(env) });
+  }
+  return loadVoiceAdapter(source.spec, { log, options: configuredVoiceOptions(env) });
 }
 
 /**
@@ -210,8 +298,24 @@ export async function attachConfiguredVoice({ env = process.env, log = () => {} 
  * @returns {Promise<{ok:boolean, path?:string, reason?:string}>}
  */
 export async function renderConfiguredVoice(text, outPath, { env = process.env, log = () => {} } = {}) {
-  const spec = configuredVoiceAdapter(env);
-  if (!spec) return { ok: false, reason: 'not-configured' };
+  const source = configuredVoiceSource(env);
+  if (!source) return { ok: false, reason: 'not-configured' };
+  const base = configuredVoiceOptions(env);
+  // 宿主 TTS：一次性的合成对象，不 attach（attach 会订阅总线，渲染只是转调）
+  if (source.kind === 'host') {
+    try {
+      const adapter = createHostTts({ getService: hostVoiceService, env, log });
+      const r = await adapter.render(String(text ?? ''), { out: outPath, options: base ?? {} });
+      if (r && r.ok === false) {
+        log(`[voice] 宿主 TTS 预渲染失败：${r.reason}`);
+        return { ok: false, reason: String(r.reason || 'render-failed').slice(0, 200) };
+      }
+      return { ok: true, path: outPath };
+    } catch (e) {
+      return { ok: false, reason: `render failed: ${String(e?.message ?? e).slice(0, 200)}` };
+    }
+  }
+  const spec = source.spec;
   let mod = null;
   try {
     mod = await import(toImportSpecifier(spec));
@@ -224,7 +328,6 @@ export async function renderConfiguredVoice(text, outPath, { env = process.env, 
     log(`[voice] ${spec} 没有导出 render()，没法预渲染重启播报`);
     return { ok: false, reason: 'no-render' };
   }
-  const base = configuredVoiceOptions(env);
   try {
     const r = await mod.render(String(text ?? ''), {
       out: outPath,
@@ -248,20 +351,28 @@ export async function renderConfiguredVoice(text, outPath, { env = process.env, 
  *
  * 为什么用内容摘要而不是 mtime：mtime 的分辨率只到毫秒，同一毫秒内两次同长度的写入
  * 会被判成没变 —— 这个坑单测里当场踩到过。这个文件只有几十字节，读一遍比 stat 贵不了多少。
+ *
+ * 宿主 TTS 这一档没有模块路径：指纹里放 `dsh-host|<服务状态>|<options>`。
+ * 服务从「没登录」变成「就绪」、或者 DSH 朗读换了个音色，指纹都会变 —— 重挂 / 重渲告别句。
  */
 export function voiceSignature(env = process.env) {
-  const spec = configuredVoiceAdapter(env);
-  if (!spec) return '';
-  const home = env.DSH_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.dsh');
-  let stamp = 'none';
-  try {
-    const buf = readFileSync(join(home, 'tts.json'));
-    stamp = createHash('sha256').update(buf).digest('hex').slice(0, 16);
-  } catch { /* 没有 tts.json：用适配器自己的默认值 */ }
+  const source = configuredVoiceSource(env);
+  if (!source) return '';
   // `options` 也算进指纹：它是**挂载时**读进闭包的，改了不重挂就等于没改
   let opts = '';
   try { opts = JSON.stringify(configuredVoiceOptions(env) ?? null); } catch { opts = '?'; }
-  return `${spec}|${stamp}|${opts}`;
+  if (source.kind === 'host') {
+    const st = hostVoiceStatus(env);
+    const stamp = st.ok ? `ready:${st.voice}:${st.sampleRate}` : `down:${st.reason}`;
+    return `${HOST_VOICE_SPEC}|${stamp}|${opts}`;
+  }
+  const home = env.DSH_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.dsh');
+  let ttsStamp = 'none';
+  try {
+    const buf = readFileSync(join(home, 'tts.json'));
+    ttsStamp = createHash('sha256').update(buf).digest('hex').slice(0, 16);
+  } catch { /* 没有 tts.json：用适配器自己的默认值 */ }
+  return `${source.spec}|${ttsStamp}|${opts}`;
 }
 
 /** 上一次成功挂载时的指纹。 */

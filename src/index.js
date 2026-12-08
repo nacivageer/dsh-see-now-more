@@ -15,7 +15,10 @@ import { appendSpoken, appendChat, appendNotice, lastSaidNote, lastSaidText, cha
          chatWaiterCount, isFloatUserEntry, markDelivered, pendingStartupEntries, relaySeenHas, markRelaySeen } from './chat.js';
 import { createTitleSync } from './titles.js';
 import { createSessionMirror, pushAssistantText } from './mirror.js';
-import { ensureConfiguredVoice, detachAdapters, attachedAdapters, configuredVoiceAdapter, lastVoiceError, lastVoiceErrorSpec } from './voice.js';
+import { ensureConfiguredVoice, detachAdapters, attachedAdapters,
+         configuredVoiceSource, hostVoiceStatus, lastVoiceError, lastVoiceErrorSpec,
+         provideHostVoice } from './voice.js';
+import { HOST_VOICE_SPEC } from './host-tts.js';
 import { ensureRestartBye, restartByeLine } from './restart-bye.js';
 import { ensureRestartHello } from './restart-hello.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
@@ -576,16 +579,18 @@ async function attachPng(ctx, png, text, meta = {}, name = 'see-now-lift') {
 
 /** 当前声音状态（status 用）。**听不到声音时第一个要看的就是它。** */
 function voiceState() {
-  const configured = configuredVoiceAdapter();
+  const source = configuredVoiceSource();
+  // 宿主 TTS 这一档没有模块路径：状态要从服务现读（没开 bundle / 没登录都在这里说清）
+  const host = source?.kind === 'host' ? hostVoiceStatus() : null;
   let speakers = 0;
   try { speakers = speechSubscribers(); } catch { /* 总线还没建起来 */ }
   return {
-    configured: configured ?? null,
+    configured: source ? (source.kind === 'host' ? HOST_VOICE_SPEC : source.spec) : null,
+    host,
     adapters: attachedAdapters(),
     speakers,
     // 配了但没挂上：把最后一次失败原因带出来，否则只能猜"是不是没重启"
     reason: speakers > 0 ? null : (lastVoiceError() ?? null),
-        // 注：状态行的 reason 只在上层判断用，不按 spec 过滤（保持现状）
   };
 }
 
@@ -898,6 +903,13 @@ async function registerAll(ctx) {
   // 声音是可选能力，装坏了最多没声音，不能让看屏幕起不来。
   // 不 await 到阻塞启动：适配器要 import 模块、探测引擎，可能几百毫秒。
   // 启动时挂一次只是热身；真正保证"改完配置就生效"的是每次调用前的 ensureConfiguredVoice。
+  /**
+   * 宿主 TTS（`voice.json` 的 `host: "dsh"`，2026-12-09）：把 `ctx.textToSpeech` 的
+   * 取法交给声音层。**惰性取**：profile 里 read-aloud bundle 可能排在 see-now 后面，
+   * apply 这一刻服务还没注册；用户也能在插件页随时关掉它 —— 每次现取才对得上
+   * 「关掉就是没声音」。取不到时这一档报 `not-enabled`，不影响外部适配器。
+   */
+  provideHostVoice(() => serviceOf(ctx, 'textToSpeech'));
   /**
    * 把 DSH 凭据库里的 provider key 搬进插件进程环境。
    *
@@ -1640,10 +1652,12 @@ async function registerAll(ctx) {
     };
     // 声音单独报：它是"选中了但没接上"最典型的一项（DeepSeek 缺 key、SAPI 缺组件、
     // edge-tts 缺 python），这三条都不该让用户自己去猜（2026-11-19 用户要求）。
-    const voiceSpec = configuredVoiceAdapter();
+    const voiceSource = configuredVoiceSource();
+    const voiceHost = voiceSource?.kind === 'host' ? hostVoiceStatus() : null;
     // **必须按 spec 精确比对**：只看"总线上有没有适配器"会撒谎 —— 切到 DeepSeek 后
     // 旧的 edge-tts 可能还挂着（重挂发生在下一次工具调用），于是把别人的名字当成
     // "你选的这档已接上"（2026-11-19 实报：检查说已接上，其实没 key）。
+    const voiceSpec = voiceSource?.kind === 'adapter' ? voiceSource.spec : null;
     const voiceAttached = attachedAdapters().map(String);
     const vName = voiceSpec ? String(voiceSpec).split(/[\\/]/).pop() : '';
     // 错误要跟 spec 对上：`lastVoiceError` 是全局最后一条，切过档之后会把上一个
@@ -1654,14 +1668,20 @@ async function registerAll(ctx) {
       .filter((x) => x !== String(voiceSpec))
       .map((x) => String(x).split(/[\\/]/).pop());
     const rawErr = lastVoiceError();
-    const voiceLine = !voiceSpec
-      ? '声音：关 ✓'
-      : (mine
-        ? `声音：${vName} 已接上 ✓`
-          + (voiceKeySource && vName.includes('deepseek') ? `（key 来源：${voiceKeySource}）` : '')
-        : `声音：${vName} ✗（${vErr
-          || (others.length ? `当前还挂着 ${others.join('、')}` : '未接上')}`
-          + `${!vErr && rawErr ? `；最近错误：${rawErr}` : ''}）`);
+    const voiceLine = voiceSource?.kind === 'host'
+      ? (voiceHost?.ok
+        ? (voiceAttached.includes(HOST_VOICE_SPEC)
+          ? `声音：DSH 内置（${voiceHost.voice}）已接上 ✓`
+          : `声音：DSH 内置（${voiceHost.voice}）✗（没挂到声音总线：${vErr || '下一次朗读前会重挂'}）`)
+        : `声音：DSH 内置 ✗（${vErr || voiceHost?.reason || '未接上'}）`)
+      : !voiceSpec
+        ? '声音：关 ✓'
+        : (mine
+          ? `声音：${vName} 已接上 ✓`
+            + (voiceKeySource && vName.includes('deepseek') ? `（key 来源：${voiceKeySource}）` : '')
+          : `声音：${vName} ✗（${vErr
+            || (others.length ? `当前还挂着 ${others.join('、')}` : '未接上')}`
+            + `${!vErr && rawErr ? `；最近错误：${rawErr}` : ''}）`);
     const text = '检查当前选项是否生效：\n'
       + line('节奏', PACE_NAME[cfgPace] ?? cfgPace,
         (PACE_NAME[runPace] ?? runPace) + (t.gameMode ? '（游戏模式覆盖中）' : ''), okPace)
@@ -3160,6 +3180,27 @@ async function registerAll(ctx) {
       if (action === 'status') {
         const s = runner.status();
         const voice = voiceState();
+        /**
+         * 声音那一行。宿主 TTS 这一档没有模块名，状态得从服务现读（2026-12-09）：
+         * 没开 read-aloud / 没登录时，原因必须直接写出来 —— 否则用户只会看到「没配」。
+         */
+        const voiceLine = voice.host
+          ? (voice.host.ok
+            ? (voice.adapters.includes(HOST_VOICE_SPEC)
+              ? `DSH 内置（${voice.host.voice}）已接上`
+              : `DSH 内置（${voice.host.voice}）还没挂上（${voice.reason ?? '等下一次朗读前重挂'}）`)
+            : `DSH 内置没挂上（${voice.reason || voice.host.reason}）`)
+          : (voice.speakers > 0
+            ? `已接上 ${voice.adapters.join(', ') || '适配器'}（${voice.speakers} 个会出声的订阅者）`
+              // 注意：整条路径里就带 "deepseek-harness"，所以只能比**文件名**，
+              // 否则 SAPI / edge-tts 也会被标上 key 来源（2026-11-19 实报）
+              + (voiceKeySource && voice.adapters.some(
+                (a) => String(a).split(/[\\/]/).pop().includes('deepseek-tts'))
+                ? `（key 来源：${voiceKeySource}）` : '')
+            : voice.configured
+              ? `配了 ${voice.configured} 但没挂上（${voice.reason ?? '原因未知'}）`
+              : '没配 —— 写 ~/.dsh/voice.json 的 {"adapter":"…"} 才有声音');
+
         const lp = loop?.state() ?? null;
         // 重启状态（2026-11-27）：排队中/上次结果 —— 模型排完重启，下一次就是靠这一行收到回执
         const restartText = restartLine(readRestartState(chatDir()));
@@ -3235,16 +3276,7 @@ async function registerAll(ctx) {
             // 屏幕文字流（P1 第 2 步）：四个数 + OCR 可用性 —— 「字怎么没进来」先看这行
             + `\n${textStatusLine(s.text)}`
             // 声音单独一行：听不到声音时第一个要看的就是这里
-            + `\n声音：${voice.speakers > 0
-              ? `已接上 ${voice.adapters.join(', ') || '适配器'}（${voice.speakers} 个会出声的订阅者）`
-                // 注意：整条路径里就带 "deepseek-harness"，所以只能比**文件名**，
-                // 否则 SAPI / edge-tts 也会被标上 key 来源（2026-11-19 实报）
-                + (voiceKeySource && voice.adapters.some(
-                  (a) => String(a).split(/[\\/]/).pop().includes('deepseek-tts'))
-                  ? `（key 来源：${voiceKeySource}）` : '')
-              : voice.configured
-                ? `配了 ${voice.configured} 但没挂上（${voice.reason ?? '原因未知'}）`
-                : '没配 —— 写 ~/.dsh/voice.json 的 {"adapter":"…"} 才有声音'}`
+            + `\n声音：${voiceLine}`
             + `\n朗读范围：${SPEAK_NAME[tuning.speakScope ?? 'off'] ?? tuning.speakScope}`
             // 重启告别：宿主活着时预渲染、窗在杀完旧进程后播（见 restart-bye.js）
             + `\n重启播报：${restartByeLine()}`

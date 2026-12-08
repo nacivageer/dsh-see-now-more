@@ -10421,11 +10421,15 @@ class LiveGlass:
     MODE_OPTIONS = (("both", "视听都开"), ("vision", "仅看"),
                     ("audio", "仅听（使用黑听抬头机制）"), ("none", "无"))
     # 声音：写 ~/.dsh/voice.json，**热读**（下一次工具调用就换，不用重启 DSH）
-    VOICE_MODES = ("off", "edge", "deepseek", "sapi")
+    # `dsh` 这一档（2026-12-09）不是适配器：核心改用宿主自己的朗读服务（ctx.textToSpeech），
+    # 写的是 voice.json 的 `host: "dsh"`，**不占 `adapter`** —— 那份配置和陪看共用，
+    # 塞个哨兵值会让陪看 import 失败。
+    VOICE_MODES = ("off", "edge", "deepseek", "sapi", "dsh")
     VOICE_OPTIONS = (("off", "关"), ("edge", "edge-tts（在线）"),
-                     ("deepseek", "DeepSeek（海星）"), ("sapi", "SAPI（系统）"))
+                     ("deepseek", "DeepSeek（海星）"), ("sapi", "SAPI（系统）"),
+                     ("dsh", "DSH 内置（账号登录）"))
     VOICE_LABELS = {"off": "关", "sapi": "SAPI", "edge": "edge-tts",
-                    "deepseek": "DeepSeek", "custom": "自定义"}
+                    "deepseek": "DeepSeek", "dsh": "DSH 内置", "custom": "自定义"}
     # 朗读范围（写 see-now.json，重启生效）：关 / 固定句 / 简短正文 / 长文精炼
     # `full` 这个值保留是为了兼容旧配置；显示名 2026-12-03 从「全文」改成「精炼」，
     # 2026-12-06 定名「长文精炼」——「可指定朗读某轮发言全文」是点播能力，不进档位名。
@@ -11270,11 +11274,14 @@ class LiveGlass:
         return cache_dir().parent / "voice.json"
 
     def _voice_mode(self) -> tuple[str, str]:
-        """当前 voice.json 指向哪个内置适配器：off / sapi / edge / custom。"""
+        """当前 voice.json 用的是哪一档：off / sapi / edge / deepseek / dsh / custom。"""
         try:
             d = json.loads(self._voice_path().read_text(encoding="utf-8-sig"))
         except Exception:
             return "off", ""
+        # 宿主 TTS（2026-12-09）：没有 adapter 路径，靠独立键认
+        if str(d.get("host") or "").strip() == "dsh":
+            return "dsh", ""
         a = str(d.get("adapter") or "").strip()
         if not a:
             return "off", ""
@@ -11360,13 +11367,22 @@ class LiveGlass:
         if mode == "custom":
             if not custom:
                 return          # 没有可回到的适配器：保持原状（菜单里也不该有这一项）
+            data.pop("host", None)
             data["adapter"] = custom
             data["customAdapter"] = custom
+        elif mode == "dsh":
+            # 宿主内置朗读：写独立键、清掉 adapter（陪看只认 adapter，不能让它去 import "dsh"）
+            if custom:
+                data["customAdapter"] = custom
+            data.pop("adapter", None)
+            data["host"] = "dsh"
         elif mode == "off":
             if custom:
                 data["customAdapter"] = custom
             data.pop("adapter", None)
+            data.pop("host", None)
         else:
+            data.pop("host", None)
             if custom:
                 data["customAdapter"] = custom
             data["adapter"] = self._voice_adapter_path(mode)
