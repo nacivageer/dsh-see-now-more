@@ -1,7 +1,7 @@
 /**
  * host-tts.js — 用 **DSH 宿主自己的语音合成服务**（`ctx.textToSpeech`）念 `say`。
  *
- * 为什么要有这一档（2026-12-09，DSH 0.2.3 起内置「语音朗读」之后）：
+ * 为什么要有这一档（2026-12-09，DSH 0.2.3-alpha.3 起内置「语音朗读」之后）：
  *
  * - 宿主里的 read-aloud bundle 注册了一个实验性的 `ctx.textToSpeech`；它的
  *   `deepseek-tts` provider 用 `ctx.deepseekAuth` 鉴权，**优先 DeepSeek 账号登录**，
@@ -49,7 +49,7 @@ const RENDER_TIMEOUT_MS = 60_000;
 export function hostVoiceReason(code) {
   switch (code) {
     case 'not-enabled':
-      return '当前 DSH 没有语音合成服务（需要 0.2.3+ 的「语音朗读」bundle）';
+      return '当前 DSH 没有语音合成服务（需要 0.2.3-alpha.3+ 的「语音朗读」bundle）';
     case 'sign-in-required':
       return '没登录 DeepSeek 账号，也没配 API Key';
     case 'unavailable':
