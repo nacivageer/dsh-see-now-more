@@ -727,6 +727,42 @@ def test_voice_custom_option(tmp):
     finally:
         root.destroy()
 
+def test_voice_dsh_option(tmp):
+    """DSH 内置声音档（2026-12-09）：写 `host` 键、清 `adapter`，切走再切回都干净。
+
+    为什么不能把 `adapter` 写成 "dsh" 之类的哨兵：`voice.json` 和 `dsh-watch-together`
+    共用，陪看会把 `adapter` 当模块路径 import，塞假值等于让它报 import failed。
+    """
+    custom = str(ROOT / 'examples' / 'voice-breeze-cli.mjs')
+    vp = tmp / 'voice.json'
+    vp.write_text(json.dumps({'adapter': custom, 'customAdapter': custom}), encoding='utf-8')
+    root, c, w, st, calls = paint(tmp, None)
+    try:
+        w._voice_menu = True
+        w.__class__._settings_paint(w)
+        opts = [r['value'] for r in st['rows'] if r.get('kind') == 'voiceopt']
+        assert 'dsh' in opts, opts
+        # 切到 DSH 内置：host 键写上、adapter 清掉、自定义路径留给切回
+        w._settings_pick_voice('dsh')
+        d = json.loads(vp.read_text(encoding='utf-8'))
+        assert d.get('host') == 'dsh', d
+        assert 'adapter' not in d, d
+        assert d.get('customAdapter') == custom, d
+        # 收起行显示「DSH 内置」
+        w._voice_menu = True
+        w.__class__._settings_paint(w)
+        labels = [c.itemcget(i, 'text') for i in c.find_withtag('voicerow')]
+        assert 'DSH 内置' in labels, labels
+        # 再切走：host 必须清掉，否则核心会一直走宿主服务
+        w._settings_pick_voice('edge')
+        d = json.loads(vp.read_text(encoding='utf-8'))
+        assert 'host' not in d, d
+        assert Path(d['adapter']).name == 'voice-edge-tts.mjs', d
+    finally:
+        root.destroy()
+        vp.unlink(missing_ok=True)
+
+
 def test_restart_cue_scope():
     """重启那两条窗播 wav 也要受朗读范围「关」控制（2026-12-04 用户定）。
 
@@ -868,6 +904,7 @@ def main():
             test_speak_scope_paid_voice(tmp)
             test_scope_notice_source()
             test_voice_custom_option(tmp)
+            test_voice_dsh_option(tmp)
             test_restart_cue_scope()
             test_volume_row(tmp)
             test_cue_wav_volume(tmp)
