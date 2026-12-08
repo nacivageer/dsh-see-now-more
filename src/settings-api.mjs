@@ -19,6 +19,19 @@
  * 5. 写后回读 `readTuning()` 的完整快照返回，不把「发出了」当「生效了」；
  * 6. 写前留 `see-now.json.bak`，备份失败就拒写。
  *
+ * ## 路由挂在哪（2026-12-09 修）
+ *
+ * 原来两条路由直接注册在 `ctx.webServer` 上，外加一层自己复刻的信任栅栏。桌面版
+ * 的页面来源是 `dsh-app://app/`，它的所有 `fetch` 都经 Electron 的 `protocol.handle`
+ * 转发：转发器会**删掉** `origin` / `cookie` / `sec-fetch-site`、换成桌面私有凭据
+ * 再打到 loopback。于是裸 webServer 路由收到的是一个「没有内核 Peer」的请求，
+ * 复刻栅栏只能拒 —— 用户看到「请求不被信任」。
+ *
+ * 现在优先注册到 Connection 的**精确 Fetch 路由表**（`ctx.connection.fetch.register`）：
+ * 桌面壳和 Web 载体都会把 `/api` 下的请求交给同一个共享 Fetch handler，来源检查和
+ * 凭据验证由载体/内核做，路由只对 owner Peer 开放。没有 Connection 的老宿主退回原来
+ * 的 webServer 路由 + 复刻栅栏（行为不变）。
+ *
  * ## 为什么拒写也回 200
  *
  * 「值越界 / 警告变多」是业务上的拒绝，不是请求格式错误：前端拿到
@@ -67,6 +80,95 @@ function valuesOf(tuning) {
   return values;
 }
 
+/** 造一个 JSON `Response`（Connection 精确路由用）。 */
+function jsonResponse(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+// ---------------------------------------------------------------- 共用逻辑
+
+/**
+ * 状态接口的返回体。legacy（Node 响应）和 Fetch 路由共用一份，避免两套字段漂移。
+ * @param {{extras?: Function, trust: {path: string}}} o
+ */
+function statusPayload({ extras, trust }) {
+  const tuning = readTuning();
+  const extra = (() => {
+    try {
+      return extras?.() ?? {};
+    } catch {
+      // 取扩展信息失败也要把基础状态给出去
+      return {};
+    }
+  })();
+  const values = valuesOf(tuning);
+  return {
+    ok: true,
+    version: extra.version ?? '',
+    // `peer` = 内核/载体已做来源与凭据检查；`legacy` = 老宿主上我们复刻的栅栏。
+    // 页面把它显示成「内核 / 兜底栅栏」——验收时一眼看出走的是哪条。
+    trust,
+    path: tuning.path,
+    exists: existsSync(tuning.path),
+    values,
+    defaults: defaultsPayload(),
+    warnings: tuning.warnings,
+    window: extra.window ?? null,
+    deps: extra.deps ?? null,
+    // 档位：每组的当前档（对不上任何一档 = null）+ 可选项
+    bundles: bundlesSnapshot(values),
+  };
+}
+
+/**
+ * 把页面提交的 `{selection}` 变成一次写盘结果。
+ *
+ * 页面提交的是**档位选择**（`{selection:{offload:'heavy', idle:'on'}}`），键名由 Host
+ * 的 `expandSelection` 展开 —— 页面不碰 `imageTrigger` 这些名字，映射表只有一份
+ * （`src/settings-bundles.mjs`）。
+ *
+ * @returns {{status:number, payload:object}}
+ */
+function configPayload(body) {
+  const selection = body && typeof body === 'object' ? body.selection : undefined;
+  if (selection === undefined) {
+    return { status: 400, payload: { ok: false, rejected: ['缺少 selection'] } };
+  }
+  const patch = expandSelection(selection);
+  if (!Object.keys(patch).length) {
+    return { status: 400, payload: { ok: false, rejected: ['没有可写的档位'] } };
+  }
+
+  const result = writeTuning(patch);
+  // 回包给的是**写完之后文件里的完整快照**（照上游）：前端拿它重建草稿时，
+  // 只改 `idleCaptureMin` 不会让 `values.listen` 整段消失。
+  let after = null;
+  try {
+    after = readTuning();
+  } catch { /* 回读失败也要把写的结果报出去 */ }
+  const values = after ? valuesOf(after) : result.values;
+  return {
+    status: 200,
+    payload: {
+      ok: result.ok,
+      path: result.path,
+      values,
+      warnings: result.warnings,
+      rejected: result.rejected,
+      bundles: after ? bundlesSnapshot(values) : undefined,
+      backup: result.backup ?? null,
+    },
+  };
+}
+
+// ---------------------------------------------------------------- 老宿主：Node 响应
+
 function send(res, status, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -90,7 +192,7 @@ async function readJson(req) {
 }
 
 /**
- * 造一个请求处理函数。
+ * 造一个 Node 响应风格的处理函数（老宿主 / 没有 Connection 时的兜底）。
  *
  * @param {object} [options]
  * @param {{info?: Function}} [options.logger] 宿主 logger。
@@ -107,32 +209,7 @@ export function createSettingsApi({ logger, extras } = {}) {
   }
 
   async function handleStatus(res, trust) {
-    const tuning = readTuning();
-    const extra = (() => {
-      try {
-        return extras?.() ?? {};
-      } catch (e) {
-        log(`状态接口取扩展信息失败：${e?.message ?? e}`);
-        return {};
-      }
-    })();
-    const values = valuesOf(tuning);
-    send(res, 200, {
-      ok: true,
-      version: extra.version ?? '',
-      // `peer` = 内核 connection 放行；`legacy` = 没有内核服务、走复刻栅栏。
-      // 页面把它显示成「内核 / 兜底栅栏」——验收时一眼看出走的是哪条。
-      trust,
-      path: tuning.path,
-      exists: existsSync(tuning.path),
-      values,
-      defaults: defaultsPayload(),
-      warnings: tuning.warnings,
-      window: extra.window ?? null,
-      deps: extra.deps ?? null,
-      // 档位：每组的当前档（对不上任何一档 = null）+ 可选项
-      bundles: bundlesSnapshot(values),
-    });
+    send(res, 200, statusPayload({ extras, trust }));
   }
 
   async function handleConfig(req, res) {
@@ -143,42 +220,13 @@ export function createSettingsApi({ logger, extras } = {}) {
       send(res, 400, { ok: false, rejected: [`请求体不是合法 JSON：${e?.message ?? e}`] });
       return;
     }
-    /**
-     * 页面提交的是**档位选择**（`{selection:{offload:'heavy', idle:'on'}}`），
-     * 键名由 Host 的 `expandSelection` 展开 —— 页面不碰 `imageTrigger` 这些名字，
-     * 映射表只有一份（`src/settings-bundles.mjs`）。
-     */
-    const selection = body && typeof body === 'object' ? body.selection : undefined;
-    if (selection === undefined) {
-      send(res, 400, { ok: false, rejected: ['缺少 selection'] });
-      return;
+    const { status, payload } = configPayload(body);
+    if (status === 200) {
+      log(payload.ok
+        ? `see-now: 配置已写回 ${payload.path}（${Object.keys(payload.values ?? {}).join(', ')}）`
+        : `see-now: 配置被拒 ${JSON.stringify(payload.rejected)}`);
     }
-    const patch = expandSelection(selection);
-    if (!Object.keys(patch).length) {
-      send(res, 400, { ok: false, rejected: ['没有可写的档位'] });
-      return;
-    }
-
-    const result = writeTuning(patch);
-    if (result.ok) log(`see-now: 配置已写回 ${result.path}（${Object.keys(result.values).join(', ')}）`);
-    else log(`see-now: 配置被拒 ${JSON.stringify(result.rejected)}`);
-
-    // 回包给的是**写完之后文件里的完整快照**（照上游）：前端拿它重建草稿时，
-    // 只改 `idleCaptureMin` 不会让 `values.listen` 整段消失。
-    let after = null;
-    try {
-      after = readTuning();
-    } catch { /* 回读失败也要把写的结果报出去 */ }
-    const values = after ? valuesOf(after) : result.values;
-    send(res, 200, {
-      ok: result.ok,
-      path: result.path,
-      values,
-      warnings: result.warnings,
-      rejected: result.rejected,
-      bundles: after ? bundlesSnapshot(values) : undefined,
-      backup: result.backup ?? null,
-    });
+    send(res, status, payload);
   }
 
   return async function handle(req, res, connection) {
@@ -227,6 +275,47 @@ export function createSettingsApi({ logger, extras } = {}) {
   };
 }
 
+// ---------------------------------------------------------------- 新宿主：Connection 精确路由
+
+/**
+ * 造两条 Fetch 处理函数。来源与凭据由载体（桌面壳 / Web 载体）完成，这里只管业务：
+ * 精确路由只会把 owner Peer 放进来。
+ */
+export function createSettingsFetch({ logger, extras } = {}) {
+  function log(line) {
+    try { logger?.info?.(line); } catch { /* 同上 */ }
+  }
+
+  return {
+    /** GET / HEAD：状态快照。HEAD 的正文由外层丢弃。 */
+    async status(request) {
+      const res = jsonResponse(statusPayload({ extras, trust: { path: 'peer' } }));
+      if (request.method !== 'HEAD') return res;
+      try { await res.body?.cancel(); } catch { /* 没有 body 就算了 */ }
+      return new Response(null, { status: res.status, headers: res.headers });
+    },
+
+    /** POST：写档位。格式错误按老接口同样的形状回 400。 */
+    async config(request) {
+      let body;
+      try {
+        body = await request.json();
+      } catch (e) {
+        return jsonResponse({ ok: false, rejected: [`请求体不是合法 JSON：${e?.message ?? e}`] }, 400);
+      }
+      const { status, payload } = configPayload(body);
+      if (status === 200) {
+        log(payload.ok
+          ? `see-now: 配置已写回 ${payload.path}（${Object.keys(payload.values ?? {}).join(', ')}）`
+          : `see-now: 配置被拒 ${JSON.stringify(payload.rejected)}`);
+      }
+      return jsonResponse(payload, status);
+    },
+  };
+}
+
+// ---------------------------------------------------------------- 注册
+
 /** 每次请求现取 `connection`：它同样晚挂载，缓存会缓存到 undefined。 */
 function readConnection(scoped) {
   try {
@@ -237,7 +326,48 @@ function readConnection(scoped) {
 }
 
 /**
- * 把两类路由挂到 Web 载体上（有才挂）。
+ * 把两类路由挂到 Connection 的精确 Fetch 路由表上（DSH 0.2.3+）。
+ *
+ * @returns {{ok:true, via:'connection'}|{ok:false, reason:string}}
+ */
+function registerOnConnection(ctx, { log, extras }) {
+  const connection = readConnection(ctx);
+  if (typeof connection?.fetch?.register !== 'function') return { ok: false, reason: 'no-connection' };
+  try {
+    const api = createSettingsFetch({ logger: ctx?.logger, extras });
+    const register = () => {
+      const disposers = [
+        connection.fetch.register({
+          path: STATUS_PATH,
+          methods: ['GET', 'HEAD'],
+          requestBody: 'buffered',
+          fetch: (request) => api.status(request),
+        }),
+        connection.fetch.register({
+          path: CONFIG_PATH,
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: (request) => api.config(request),
+        }),
+      ];
+      return () => {
+        for (const dispose of disposers) {
+          try { void dispose?.(); } catch { /* 已经没了 */ }
+        }
+      };
+    };
+    if (typeof ctx?.effect === 'function') ctx.effect(register, 'see-now-more: settings fetch routes');
+    else register();
+    log(`route ${STATUS_PATH} registered（connection）`);
+    log(`route ${CONFIG_PATH} registered（connection）`);
+    return { ok: true, via: 'connection' };
+  } catch (e) {
+    return { ok: false, reason: String(e?.message ?? e) };
+  }
+}
+
+/**
+ * 把两类路由挂到 Web 载体上（老宿主兜底；有才挂）。
  *
  * 和 `registerOpenWindowRoute` 同一个姿势：`webServer` 不写进模块级 `inject`，
  * 没有 Web 载体的宿主照样跑工具与窗口。
@@ -246,6 +376,11 @@ function readConnection(scoped) {
  * @param {{log?: (message: string) => void, extras?: Function}} [options]
  */
 export function registerSettingsRoute(ctx, { log = () => {}, extras } = {}) {
+  // 首选 Connection 的精确路由：桌面版页面来自 `dsh-app://app`，只有走共享 API
+  // 通道才拿得到桌面私有凭据（裸 webServer 路由会被复刻栅栏拒成「请求不被信任」）。
+  const viaConnection = registerOnConnection(ctx, { log, extras });
+  if (viaConnection.ok) return;
+
   try {
     if (typeof ctx?.inject !== 'function') return;
     const handle = createSettingsApi({ logger: ctx?.logger, extras });
@@ -256,7 +391,7 @@ export function registerSettingsRoute(ctx, { log = () => {}, extras } = {}) {
           path,
           handler: (request, response) => handle(request, response, readConnection(scoped)),
         }), `see-now-more: ${path}`);
-        log(`route ${path} registered`);
+        log(`route ${path} registered（webServer）`);
       }
     });
   } catch (e) {

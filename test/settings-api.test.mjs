@@ -27,6 +27,80 @@ import {
 const ROOT = join(import.meta.dirname, '..');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 
+/** 有 Connection 的假上下文：精确 Fetch 路由收到 `routes` 里。 */
+function fakeConnectionCtx() {
+  const routes = [];
+  return {
+    routes,
+    get(key) {
+      if (key !== 'connection') return undefined;
+      return {
+        fetch: {
+          register(route) {
+            routes.push(route);
+            return async () => {};
+          },
+        },
+      };
+    },
+    effect(fn) {
+      fn();
+    },
+    logger: { info() {} },
+  };
+}
+
+test('有 Connection 时注册到精确 Fetch 路由（桌面版走这条，不再走 webServer）', async () => {
+  await withHome({}, async () => {
+    const ctx = fakeConnectionCtx();
+    registerSettingsRoute(ctx, { log: () => {}, extras: EXTRAS });
+    assert.deepEqual(ctx.routes.map((r) => r.path).sort(), [CONFIG_PATH, STATUS_PATH].sort());
+
+    const status = ctx.routes.find((r) => r.path === STATUS_PATH);
+    assert.deepEqual(status.methods, ['GET', 'HEAD']);
+    assert.equal(status.requestBody, 'buffered');
+    const res = await status.fetch(new Request(`http://127.0.0.1${STATUS_PATH}`));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    // 载体已经做过来源与凭据检查；页面显示成「内核」
+    assert.equal(body.trust.path, 'peer');
+    assert.equal(body.values.enabled, true);
+
+    const head = await status.fetch(new Request(`http://127.0.0.1${STATUS_PATH}`, { method: 'HEAD' }));
+    assert.equal(head.status, 200);
+    assert.equal(head.body, null);
+  });
+});
+
+test('有 Connection 时：config 走同一条展开与写盘，坏 JSON 回 400', async () => {
+  await withHome({ imageTrigger: 300, imageKeep: 100 }, async (dir) => {
+    const ctx = fakeConnectionCtx();
+    registerSettingsRoute(ctx, { log: () => {}, extras: EXTRAS });
+    const config = ctx.routes.find((r) => r.path === CONFIG_PATH);
+    assert.deepEqual(config.methods, ['POST']);
+
+    const res = await config.fetch(new Request(`http://127.0.0.1${CONFIG_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ selection: { offload: 'heavy' } }),
+    }));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.values.imageTrigger, 150);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'see-now.json'), 'utf8')).imageTrigger, 150);
+
+    const bad = await config.fetch(new Request(`http://127.0.0.1${CONFIG_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{oops',
+    }));
+    assert.equal(bad.status, 400);
+    assert.match((await bad.json()).rejected[0], /不是合法 JSON/);
+  });
+});
+
 /** 收集路由的假上下文；`hasWeb:false` 模拟没有 Web 载体的宿主。 */
 function fakeCtx({ hasWeb = true } = {}) {
   const routes = [];
