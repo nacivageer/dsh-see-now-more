@@ -397,7 +397,7 @@ Windows 自带三个（2026-11-19 加）：
 | `examples/voice-sapi-win.mjs` | 系统 `System.Speech`（SAPI） | 无 | 离线可用，中文音色一般是 `Microsoft Huihui Desktop`；偏机械 |
 | `examples/voice-deepseek-tts.mjs` | DeepSeek 官方 TTS（`/v1/tools/tts`） | 开放平台 `sk-` key（按量计费，3 元/万字符） | 官方两把音色 `stella`（海星，女声）/ `tide`（暗潮，男声）；**不认网页登录态** |
 | `examples/voice-breeze-cli.mjs` | BreezeBlue 官方 CLI（`breeze tts`） | 装好 CLI 并登录过一次；音色是账号里的个人音色 | 三档（对话 / 长文 / 陪看反应）自动切；同句走缓存不重复计费；有每日字数上限 |
-| DSH 内置（`{"host":"dsh"}`，不是模块） | DSH 自带的语音合成服务（`ctx.textToSpeech`） | 插件页打开「语音朗读」+ 登录 DeepSeek 账号（或配了 API Key） | 不用 `sk-`；音色跟 DSH 朗读设置共用（`stella` / `tide`）；按字符计费 |
+| DSH 内置（`{"host":"dsh"}`，不是模块） | DSH 自带的语音合成服务（`ctx.textToSpeech`） | **DSH 0.2.3+**（目前 alpha 线）+ 插件页打开「语音朗读」+ 登录 DeepSeek 账号（或配了 API Key） | 不用 `sk-`；音色跟 DSH 朗读设置共用（`stella` / `tide`）；按字符计费；**老版本 DSH 没有这个服务** |
 
 设置页的「声音」一行点开是在 `关 / edge-tts / DeepSeek（海星）/ SAPI / DSH 内置` 之间选
 （有自定义适配器时再多一条「自定义」）：它改写 `~/.dsh/voice.json`，
@@ -425,8 +425,13 @@ DeepSeek 那档要开放平台的 key（`platform.deepseek.com` 申请，和 DSH
 > 与设置页的【检查当前选项是否生效】会写明原因。为什么设置页不做输入框，见
 > [docs/决策记录.md](./docs/决策记录.md) 的「声音的 key 为什么不进设置页」。
 
-**DSH 内置**（2026-12-09）：DSH 0.2.3 起自带「语音朗读」（插件页里的 read-aloud bundle）。
-打开它并登录 DeepSeek 账号（或配了 API Key）后，窗的声音可以直接借宿主的合成服务，**不需要 `sk-`**：
+**DSH 内置**（2026-12-09）：**只有 DSH 0.2.3 及以上（目前 alpha 线）才有** —— 那一版起自带
+「语音朗读」（插件页里的 read-aloud bundle，宿主服务 `ctx.textToSpeech`）。打开它并登录
+DeepSeek 账号（或配了 API Key）后，窗的声音可以直接借宿主的合成服务，**不需要 `sk-`**：
+
+> 还停在 rc / 更早 alpha 的 DSH **没有这个服务**：这一档选了也不会出声，`status` 与设置卡的
+> 检查会写「当前 DSH 没有语音合成服务（需要 0.2.3+ 的「语音朗读」bundle）」。那些版本请继续用
+> edge-tts / SAPI / DeepSeek 适配器。
 
 ```json
 // ~/.dsh/voice.json

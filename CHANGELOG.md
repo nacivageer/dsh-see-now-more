@@ -4,15 +4,20 @@
 
 ## [0.1.1-more.67] - 2026-12-09
 
-### Added — DSH 内置声音（借宿主的语音朗读）
+### Added — DSH 内置声音（借宿主的语音朗读，**需要 DSH 0.2.3+**）
+
+> **版本门槛**：这一档依赖 DSH 的 `ctx.textToSpeech`（read-aloud bundle），只有 **DSH 0.2.3
+> 及以上**（目前是 alpha 线）的宿主才有。更早的 rc / alpha 版本没有这个服务 —— 选了这一档
+> 也不会出声，`status` 与设置卡的检查会写「当前 DSH 没有语音合成服务（需要 0.2.3+ 的
+> 「语音朗读」bundle）」。老宿主请继续用 edge-tts / SAPI / DeepSeek 适配器。
 
 - 声音多一档「DSH 内置」：`voice.json` 写 `{"host":"dsh"}`，核心改用宿主的 `ctx.textToSpeech`
   合成（DSH 的 read-aloud bundle），**登录 DeepSeek 账号就能出声，不需要 `sk-`** —— DSH 托管
   的那把 key 插件只读得到 ID（见 [决策记录](./docs/决策记录.md)「DSH 内置 TTS 这一档」）。
 - 边合成边播（第一块 PCM 到就写 `ffplay`），比「等整段音频回来」早出声；超过 provider 上限
   （当前 5000 字）按句切块；重启告别直接拼 24k 单声道 PCM wav，**不经过 ffmpeg**。
-- 服务不可用时 `status` 与设置卡的检查写明原因：bundle 没开 = `not-enabled`，没登录 =
-  `sign-in-required`（不再是一句笼统的「未接上」）。
+- 服务不可用时 `status` 与设置卡的检查写明原因：没有这个服务 = `not-enabled`（提示需要
+  0.2.3+ 的 read-aloud bundle）、没登录 = `sign-in-required`（不再是一句笼统的「未接上」）。
 - `voice.json` 和陪看共用，这一档用独立键 `host`、**不占 `adapter`**（陪看会把 `adapter` 当模块
   路径 import）；设置卡切过来清 `adapter`、留 `customAdapter`，切回去不用重填路径。
 

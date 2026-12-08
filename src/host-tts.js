@@ -49,7 +49,7 @@ const RENDER_TIMEOUT_MS = 60_000;
 export function hostVoiceReason(code) {
   switch (code) {
     case 'not-enabled':
-      return 'DSH 的「语音朗读」没启用（插件页打开 read-aloud）';
+      return '当前 DSH 没有语音合成服务（需要 0.2.3+ 的「语音朗读」bundle）';
     case 'sign-in-required':
       return '没登录 DeepSeek 账号，也没配 API Key';
     case 'unavailable':
