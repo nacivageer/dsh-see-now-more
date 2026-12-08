@@ -228,6 +228,10 @@ SEL_FILL = "#2f5f9e"
 # 抓的那几毫秒仍然临时开 WDA，所以垫图本身干净，只有极小概率截图正好撞上抓屏瞬间。
 # 调完不带这个环境变量重启，就恢复「收起态常开 WDA」（第 62 条）。
 DEBUG_NO_WDA = os.environ.get("DSH_SEE_WDA") == "0"
+# 玻璃垫图那几行日志（2026-12-09）：折叠条「看不到背后桌面」时用它看是哪一步没成。
+GLASS_DEBUG = os.environ.get("DSH_SEE_GLASS_DEBUG") == "1"
+if GLASS_DEBUG:
+    print("[glass] debug on", flush=True)
 
 # ---- 价格时段（口径与 plugins/dsh-price-period 一致，2026-11-06）----
 # 北京时间周一至周五 09:00–12:00、14:00–18:00 为高峰，其余（含周末与法定节假日）半价。
@@ -1374,6 +1378,14 @@ class LiveGlass:
                     v["canvas"].event_generate("<ButtonPress-1>", x=cx, y=cy)
                     v["canvas"].event_generate("<ButtonRelease-1>", x=cx, y=cy)
             self.root.after(2200, _dbg_mini)
+        if os.environ.get("DSH_SEE_START_COLLAPSED"):
+            # 调试入口：启动后自己点一次「收起」，用来验折叠条长什么样
+            # （隔离实例 + DSH_SEE_WDA=0 时才能截图，见 AGENTS.md）
+            def _dbg_collapse():
+                if GLASS_DEBUG:
+                    print("[glass] debug collapse hook", flush=True)
+                self._toggle_collapse_tk()
+            self.root.after(1400, _dbg_collapse)
         self.root.after(250, self._poll_chat)
         self.root.after(1200, self._keep_on_top)
         if SNAPSHOT:
@@ -3647,6 +3659,8 @@ class LiveGlass:
             # 先换成折叠尺寸的几何，再按它裁上一帧，否则圆角遮罩还是整窗高度
             self._set_geometry(Geometry.for_size(self._geo.width, collapsed_height()))
             _two_win = self._two_window_enabled()
+            if GLASS_DEBUG:
+                print(f"[glass] toggle: two_win={_two_win} collapsed={self._collapsed}", flush=True)
             self._panel_on = _two_win
             if _two_win:
                 # 两窗不抓屏：把展开态可能开着的 WDA 关掉，折叠条才能被截图/录屏看见
@@ -3716,6 +3730,8 @@ class LiveGlass:
         抓的时候临时 WDA 排除自己，抓完恢复。
         """
         if self._solid:
+            if GLASS_DEBUG:
+                print("[glass] solid mode: no capture", flush=True)
             return None, None
         fn = ctypes.windll.user32.SetWindowDisplayAffinity
         fn.argtypes = [wintypes.HWND, wintypes.DWORD]
@@ -3733,9 +3749,13 @@ class LiveGlass:
         gw, gh = gr - gx, gb - gy
         if gw <= 0 or gh <= 0:
             return None, None
+        if GLASS_DEBUG:
+            print(f"[glass] grab {gx},{gy} {gw}x{gh}", flush=True)
         with self._grab_lock:
             prev = 0x11 if getattr(self, "_excluded", False) else 0
             if not fn(hwnd, 0x11):
+                if GLASS_DEBUG:
+                    print(f"[glass] WDA on failed err={ctypes.GetLastError()}", flush=True)
                 return None, None
             try:
                 # 调试（DSH_SEE_WDA=0）：dxcam 的帧来自常驻采集线程，WDA 才设下去时它拿到的
@@ -3749,10 +3769,14 @@ class LiveGlass:
                 shot = self._sct.grab({"left": gx, "top": gy,
                                        "width": gw, "height": gh})
                 if shot.size != (gw, gh):
+                    if GLASS_DEBUG:
+                        print(f"[glass] mss size {shot.size} != {(gw, gh)}", flush=True)
                     return None, None
                 img = Image.frombytes("RGB", shot.size, shot.rgb)
                 return _frost(img), (gx, gy)
-            except Exception:
+            except Exception as exc:
+                if GLASS_DEBUG:
+                    print(f"[glass] grab failed: {exc!r}", flush=True)
                 return None, None
             finally:
                 fn(hwnd, prev)
@@ -3891,16 +3915,26 @@ class LiveGlass:
 
     def _grab_collapsed_bg(self) -> None:
         """抓一块带留白的垫图（收起 / 气泡出现 / 松手时用）。"""
+        if GLASS_DEBUG:
+            print(f"[glass] grab_collapsed_bg enter two_win={self._two_window_mode()}", flush=True)
         if self._two_window_mode():
+            if GLASS_DEBUG:
+                print("[glass] two-window mode: skip collapsed grab", flush=True)
             return          # 两窗模式没有垫图：玻璃在独立垫板里，不抓屏
         geo = self._geo
         try:
             l, t, _r, _b = self._bbox()
-        except Exception:
+        except Exception as exc:
+            if GLASS_DEBUG:
+                print(f"[glass] bbox failed: {exc!r}", flush=True)
             return
         bg, origin = self._grab_backdrop(l, t, geo.width, geo.height)
         if bg is None:
+            if GLASS_DEBUG:
+                print("[glass] collapsed bg = None", flush=True)
             return
+        if GLASS_DEBUG:
+            print(f"[glass] collapsed bg = {bg.size}", flush=True)
         self._coll_bg, self._coll_bg_origin = bg, origin
         self._coll_gen = getattr(self, "_coll_gen", 0) + 1
         self._coll_need_grab = False
@@ -10170,11 +10204,18 @@ class LiveGlass:
         fn.restype = wintypes.BOOL
         ok = bool(fn(hwnd, 0x11 if on else 0))
         self._excluded = ok and on
+        if GLASS_DEBUG:
+            print(f"[glass] WDA on={on} ok={ok}", flush=True)
         if not ok:
             print("WDA failed", ctypes.GetLastError(), flush=True)
 
     def _bbox(self):
-        rc = _RECT()
+        # **必须用 `wintypes.RECT`**：模块顶部给 `_u.GetWindowRect` 设了
+        # `argtypes=[HWND, POINTER(wintypes.RECT)]`（垫板跟随自愈那批加的），
+        # 这里再传自定义的 `_RECT` 会被 ctypes 的类型检查拒掉（ArgumentError），
+        # 而 `_grab_collapsed_bg` 把这次异常吞掉 → 收起态永远抓不到垫图，
+        # 折叠条只剩 50% 遮罩 = 「仿玻璃效果没了」（2026-12-09 实报，隔离实例复现）。
+        rc = wintypes.RECT()
         ctypes.windll.user32.GetWindowRect(self._hwnd_root(), ctypes.byref(rc))
         return (rc.left, rc.top, rc.right, rc.bottom)
 
