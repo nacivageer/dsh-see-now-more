@@ -379,7 +379,8 @@ DSH 设置 → **See Now More** 一栏（和「视频分镜」挨着）：
 
 ## 声音（它说给你听）
 
-核心**不内置任何 TTS 引擎**，只 dynamic import 一个你指定的模块。配好之后，
+核心**不内置任何 TTS 引擎**：要么 dynamic import 一个你指定的模块，要么借 DSH 自带的朗读服务
+（下面那档「DSH 内置」，只是转调宿主，核心里没有引擎代码）。配好之后，
 `say` 会进悬浮窗；能不能听见由「朗读范围」决定（默认 `off` 时静默，见下面的「朗读范围」）。
 
 ```json
@@ -396,8 +397,10 @@ Windows 自带三个（2026-11-19 加）：
 | `examples/voice-sapi-win.mjs` | 系统 `System.Speech`（SAPI） | 无 | 离线可用，中文音色一般是 `Microsoft Huihui Desktop`；偏机械 |
 | `examples/voice-deepseek-tts.mjs` | DeepSeek 官方 TTS（`/v1/tools/tts`） | 开放平台 `sk-` key（按量计费，3 元/万字符） | 官方两把音色 `stella`（海星，女声）/ `tide`（暗潮，男声）；**不认网页登录态** |
 | `examples/voice-breeze-cli.mjs` | BreezeBlue 官方 CLI（`breeze tts`） | 装好 CLI 并登录过一次；音色是账号里的个人音色 | 三档（对话 / 长文 / 陪看反应）自动切；同句走缓存不重复计费；有每日字数上限 |
+| DSH 内置（`{"host":"dsh"}`，不是模块） | DSH 自带的语音合成服务（`ctx.textToSpeech`） | 插件页打开「语音朗读」+ 登录 DeepSeek 账号（或配了 API Key） | 不用 `sk-`；音色跟 DSH 朗读设置共用（`stella` / `tide`）；按字符计费 |
 
-设置页的「声音」一行点开是在 `关 / edge-tts / DeepSeek（海星）/ SAPI` 之间选：它改写 `~/.dsh/voice.json` 的 `adapter`，
+设置页的「声音」一行点开是在 `关 / edge-tts / DeepSeek（海星）/ SAPI / DSH 内置` 之间选
+（有自定义适配器时再多一条「自定义」）：它改写 `~/.dsh/voice.json`，
 **下一次工具调用就换，不用重启 DSH**（`voice.json` 是热读的）。
 
 edge-tts 要一个装了包的解释器，写进 `options.python` 即可（不写则依次看 `DSH_TTS_PYTHON`、`see-window.json` 的 `listenPython`、`python`）：
@@ -421,6 +424,24 @@ DeepSeek 那档要开放平台的 key（`platform.deepseek.com` 申请，和 DSH
 > 设 `DEEPSEEK_API_KEY`（改完重启 DSH），或写 `options.apiKey`（热读）。没给时 `status` 的「声音」行
 > 与设置页的【检查当前选项是否生效】会写明原因。为什么设置页不做输入框，见
 > [docs/决策记录.md](./docs/决策记录.md) 的「声音的 key 为什么不进设置页」。
+
+**DSH 内置**（2026-12-09）：DSH 0.2.3 起自带「语音朗读」（插件页里的 read-aloud bundle）。
+打开它并登录 DeepSeek 账号（或配了 API Key）后，窗的声音可以直接借宿主的合成服务，**不需要 `sk-`**：
+
+```json
+// ~/.dsh/voice.json
+{ "host": "dsh" }
+```
+
+- **为什么用独立键**：这份配置和 `dsh-watch-together` 共用。陪看把 `adapter` 当模块路径 `import()`，
+  所以这一档不占 `adapter` —— 设置卡切过来时会清掉它（陪看那边因此不出声），`customAdapter` 留着，
+  切回「自定义」不用重填路径。
+- **音色**：跟 DSH 朗读设置共用（`stella` / `tide`）；`options.voice` 可以指定，但必须是这两个之一。
+  语速不可调（接口不收 SSML）；计费按提交的字符数走 DeepSeek 账号，和 DSH 那个朗读按钮同一条账。
+- **播放**：仍用 `ffplay`（和别的适配器一样；`DSH_FFPLAY` / `options.ffplay` 可指定）。边合成边播，
+  不用等整段音频回来；重启告别那句直接拼 PCM wav，不经过 ffmpeg。
+- **不可用时**：bundle 关着是 `not-enabled`，没登录是 `sign-in-required`；`status` 的「声音」行和
+  设置卡的【检查当前选项是否生效】会直接写出原因。
 
 默认推荐仍是 **edge-tts**：免费、不需要任何凭据、现在就能出声。
 
@@ -457,7 +478,7 @@ Breeze 那档要先用官方 CLI 登录（`breeze login`），音色取自账号
 填小了会出现「账户还有钱、它先不说话了」这种假故障。字数照记在缓存目录的
 `budget-YYYY-MM-DD.json` 里，日志里能看今天说了多少字。
 
-设置页的四个内置档位里没有它 —— 这档是「自定义」，手改 `voice.json` 即可（热读，下一次工具调用生效）。
+设置页的内置档位里没有它 —— 这档是「自定义」，手改 `voice.json` 即可（热读，下一次工具调用生效）。
 
 固定句先买一次：`node scripts/prerender-voice-lines.mjs` 把新消息提示、超长提示、`announce` 那七句、
 四档模式播报和重启前后那几句（清单见 `src/canned-lines.js`）按**各自用到的档**预渲染进缓存，
@@ -523,7 +544,7 @@ macOS 不在计划里（见「适用范围」）；`examples/voice-say-mac.mjs` 
 两条播放路径各管各的：
 
 - **TTS**：适配器在每次播放前热读这个值。内置的 Breeze 适配器已经接了（`ffplay -volume`）；
-  edge / DeepSeek / SAPI 还没接，切到那三档时滑条不改变它们的声音。
+  其它档（edge / DeepSeek / SAPI / DSH 内置）还没接，切过去时滑条不改变它们的声音。
 - **重启提示 wav**（`restart-bye` / `restart-hello`）：窗在播放前把 16-bit PCM 样本按比例缩小
   （`winsound` 没有音量参数）；不重新合成、不动缓存，所以拖滑条不会重复扣费。
 
@@ -546,7 +567,7 @@ DSH 的进程树里 —— 杀完旧进程、新进程还没起来的那几秒�
 - **切声音档后缓存会自己换**：下一次 `see_now` 调用立刻换，最迟 2 秒（宿主每 2 秒比对一次指纹）。
 - **切完档马上点重启也不会播错档**：窗在杀宿主前会等缓存跟上当前档（最多 8 秒，通常 2–4 秒）；
   等不到就照旧播现有缓存，重启不会被告别卡住。
-- 三个内置适配器都支持预渲染，但**念这句的嗓子不同**：edge 是小晓、SAPI 是系统 Huihui、
+- 内置适配器都支持预渲染（DSH 内置那档也支持），但**念这句的嗓子不同**：edge 是小晓、SAPI 是系统 Huihui、
   DeepSeek 是 stella / tide；`Uh hum` 这种英文拟声在不同引擎下的听感也会变。
 
 另外两句不在窗里播，由宿主自己说（同样是固定句，预渲染过、零扣费）：
@@ -871,7 +892,7 @@ OCR（Windows 自带识别器，不联网、不下载模型），认出的字随
 | `keepOnTop` | `true` | 悬浮窗要不要一直压在最前。`false` = 当普通窗口用，别的窗口能盖上来（折叠条、设置页与各弹窗也一样，**已经在开着的弹窗也当场退出去**）；关窗后再显示、引用后回主窗也不会重新置顶。设置页的「保持置顶」改的就是这一项，**即时生效**；写错类型（`"false"` / `0`）按默认开处理 |
 | `settingsCardOffset` | 无 | **窗口自己写**，不用手填：设置卡上次拖到哪儿，记的是**相对悬浮窗左上角的偏移** `[dx, dy]`（不是屏幕绝对坐标）—— 关掉再开还摆在那儿，悬浮窗挪到别的显示器时卡跟着保持同一个相对位置；删掉这一项就回到默认位置（跟着主窗、中间偏上）。读出时按当次卡片尺寸再夹一遍，换分辨率也不会跑到屏幕外 |
 | `speakScope` | `off` | 哪些回复会被念出来：`off` / `notify` / `reaction` / `full`（显示名「精炼」），语义同上一节「朗读范围」；设置页改的就是这一项 |
-| `volume` | 100 | 音量（0–100）：设置卡上的滑条。Breeze 适配器每句热读（`ffplay -volume`），窗播的重启 wav 在播放前缩 PCM；`0` = 静音。其它 TTS 适配器未接，切到那三档时不改音量 |
+| `volume` | 100 | 音量（0–100）：设置卡上的滑条。Breeze 适配器每句热读（`ffplay -volume`），窗播的重启 wav 在播放前缩 PCM；`0` = 静音。其它 TTS 档未接，切过去时不改音量 |
 | `speakCondenseAt` | 240 | 「精炼」门槛（字）：正文短于它不精炼，照念原文；`0` = 所有消息都过一遍。**热读**，改完下一句生效 |
 | `restartBye` | 「Uh hum，我等 dsh 重启好了再说」 | 重启 DSH 时窗播的那句：宿主活着时按当前声音档预渲染到 `see-now/restart-bye.wav`，窗在杀完旧进程后播（不依赖 DSH 活着）。`null` / `false` / 空串 = 关掉。改台词或音色后，宿主 **2 秒内**自动重渲染（切完档立刻重启，窗会等它跟上） |
 | `mirror` | 都开 | 浮窗镜像主窗用户消息：`{"users": false}` 一键关掉实时 + 回填，`{"backfill": false}` 只停启动 / 换绑时的回填。改完下一拍生效 |

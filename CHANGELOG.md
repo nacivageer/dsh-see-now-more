@@ -2,6 +2,47 @@
 
 本文件从 `0.0.4` 起记录；更早的版本见 GitHub Releases。
 
+## [0.1.1-more.67] - 2026-12-09
+
+### Added — DSH 内置声音（借宿主的语音朗读）
+
+- 声音多一档「DSH 内置」：`voice.json` 写 `{"host":"dsh"}`，核心改用宿主的 `ctx.textToSpeech`
+  合成（DSH 的 read-aloud bundle），**登录 DeepSeek 账号就能出声，不需要 `sk-`** —— DSH 托管
+  的那把 key 插件只读得到 ID（见 [决策记录](./docs/决策记录.md)「DSH 内置 TTS 这一档」）。
+- 边合成边播（第一块 PCM 到就写 `ffplay`），比「等整段音频回来」早出声；超过 provider 上限
+  （当前 5000 字）按句切块；重启告别直接拼 24k 单声道 PCM wav，**不经过 ffmpeg**。
+- 服务不可用时 `status` 与设置卡的检查写明原因：bundle 没开 = `not-enabled`，没登录 =
+  `sign-in-required`（不再是一句笼统的「未接上」）。
+- `voice.json` 和陪看共用，这一档用独立键 `host`、**不占 `adapter`**（陪看会把 `adapter` 当模块
+  路径 import）；设置卡切过来清 `adapter`、留 `customAdapter`，切回去不用重填路径。
+
+### Fixed — 重启告别缓存永远判「没跟上」
+
+- `restart-bye.json` 指纹的第 3 段被 2026-12-04 的「变体」挤走，而窗的 `bye_matches_voice`
+  仍按 `split("|")[2]` 取适配器路径 —— 于是每次重启都白等满 `BYE_WAIT_SEC`（8 秒）。段序改回
+  `版本|台词|声音签名|变体|pid`（缓存版本 4，旧缓存自动重做），并加单测钉住段序。
+
+### Fixed — DSH 设置页的「请求不被信任」（桌面版）
+
+- 桌面版的页面来自 `dsh-app://app/`，`fetch` 由 Electron 的 `protocol.handle` 转发：转发器会
+  **删掉** `origin` / `cookie` / `sec-fetch-site`、换成桌面私有凭据再打回 loopback。原来两条
+  设置接口注册在 webServer 的裸精确路由上，收到的是「没有内核 Peer」的请求，复刻栅栏只能 403。
+- 现在优先注册到 `ctx.connection.fetch` 的精确路由：桌面壳和 Web 载体都把 `/api` 下的请求交给
+  同一个共享 Fetch handler，来源与凭据由内核/载体检查，路由只对 owner Peer 开放。没有
+  Connection 的老宿主保留原来的 webServer 路由 + 复刻栅栏，行为不变。
+- 测试：`test/settings-api.test.mjs` 新增两条（精确路由的 GET/HEAD、POST 写盘与坏 JSON）；
+  webServer 兜底路径的既有用例不变。
+
+### Fixed — 折叠条的仿玻璃没了（收起态抓不到垫图）
+
+- `_bbox()` 传给 `GetWindowRect` 的是自定义 `_RECT`，而 2026-12-08 的「垫板跟随自愈」给
+  `user32.GetWindowRect` 设了 `argtypes=[HWND, POINTER(wintypes.RECT)]` —— ctypes 的类型检查
+  直接抛 `ArgumentError`，`_grab_collapsed_bg()` 又把异常吞掉，于是收起态永远没有垫图，
+  折叠条只剩 50% 遮罩，看起来就是「纯深色、看不到背后桌面」。
+- 改用 `wintypes.RECT`；追加两个 env 调试入口：`DSH_SEE_GLASS_DEBUG=1` 打玻璃抓屏日志
+  （抓哪块 / mss 尺寸 / 异常原文），`DSH_SEE_START_COLLAPSED=1` 让隔离实例启动后自己点一次
+  收起（配合 `DSH_SEE_WDA=0` 才能截图验折叠条）。
+
 ## [0.1.1-more.66] - 2026-12-07
 
 ### Fixed — parity 折叠条的 z 序与前台
