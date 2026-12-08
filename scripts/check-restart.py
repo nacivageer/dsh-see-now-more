@@ -395,11 +395,12 @@ def main() -> int:
         check("告别匹配：没配声音 → 放行（不拖慢重启）",
               hr.bye_matches_voice(bye_home / "see-now") is True)
         hr.write_json(bye_home / "voice.json", {"adapter": "C:/a/voice-edge.mjs"})
+        # 指纹段序 = 版本|台词|声音签名(以适配器路径开头)|变体|pid —— 窗按 split("|")[2] 取
         hr.write_json(bye_home / "see-now" / "restart-bye.json",
-                      {"fingerprint": "1|x|C:/a/voice-edge.mjs|none|{}"})
+                      {"fingerprint": "4|x|C:/a/voice-edge.mjs|none|live|1234"})
         check("告别匹配：同一档 → 匹配", hr.bye_matches_voice(bye_home / "see-now") is True)
         hr.write_json(bye_home / "see-now" / "restart-bye.json",
-                      {"fingerprint": "1|x|C:/a/voice-sapi.mjs|none|{}"})
+                      {"fingerprint": "4|x|C:/a/voice-sapi.mjs|none|live|1234"})
         check("告别匹配：换了一档 → 不匹配", hr.bye_matches_voice(bye_home / "see-now") is False)
         (bye_home / "see-now" / "restart-bye.json").unlink(missing_ok=True)
         check("告别匹配：还没生成缓存 → 不匹配（等宿主生成）",

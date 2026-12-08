@@ -32,8 +32,10 @@ export const RESTART_BYE_META = 'restart-bye.json';
  * 2（2026-12-04）：合成前会给没有终止标点的台词补「。」——尾音不再硬断。
  * 3（2026-12-04）：告别句改用干练档（反应档念 Uh hum 像唱歌）；念法变了但指纹里的
  *   台词没变，只能靠版本号顶掉旧 wav。
+ * 4（2026-12-09）：指纹里的 `sig` 挪回第 3 段（窗的 `bye_matches_voice` 按
+ *   `split("|")[2]` 取适配器路径；3 版把 `variant` 插在了它前面，于是窗永远等满 8 秒）。
  */
-export const RESTART_BYE_VERSION = 3;
+export const RESTART_BYE_VERSION = 4;
 /** 失败后多久再试（秒）：避免每条回复都去撞一次断网的合成接口。 */
 const RETRY_MS = 60_000;
 /** 小于这个字节数的 wav 当成坏文件（正常一条 2–3 秒的 PCM 是 50–150 KB）。 */
@@ -97,6 +99,11 @@ export function restartByeText(env = process.env) {
  *   指纹不变，窗会一直播上一档的缓存，听起来像没换过。
  * - 为什么带「进程号」（2026-12-04）：配了一组台词时，每次重启要换一句。进程号变了
  *   指纹就变，`ensureRestartBye` 自然重渲染。代价是每次启动多合成一句（约几分钱）。
+ *
+ * **段序是契约**（2026-12-09 修）：窗的 `bye_matches_voice` 按 `split("|")[2]` 取
+ * 「这一版是哪个声音档」，所以 `sig`（以适配器路径或 `dsh-host` 开头）必须紧跟台词，
+ * 变体放在它后面。2026-12-04 把变体插到了第 3 段，窗从此永远判「不匹配」，每次重启
+ * 白等满 `BYE_WAIT_SEC`（8 秒）。
  */
 export function restartByeFingerprint(env = process.env) {
   const text = restartByeText(env);
@@ -106,7 +113,7 @@ export function restartByeFingerprint(env = process.env) {
   let scope = 'off';
   try { scope = String(readTuning({ env }).speakScope ?? 'off'); } catch { /* 读不到按非精炼 */ }
   const variant = scope === 'full' ? 'full' : 'live';
-  return `${RESTART_BYE_VERSION}|${text}|${variant}|${sig}|${process.pid}`;
+  return `${RESTART_BYE_VERSION}|${text}|${sig}|${variant}|${process.pid}`;
 }
 
 function readMeta(env = process.env) {
@@ -211,6 +218,6 @@ export function restartByeLine({ env = process.env } = {}) {
   if (!restartByeText(env)) return '关闭（see-now.json 的 restartBye 为空）';
   const bytes = wavBytes(env);
   if (bytes) return `已就绪（${Math.round(bytes / 1024)} KB，杀完旧进程由窗播）`;
-  if (!restartByeFingerprint(env)) return '没生成（没配声音适配器，或适配器不支持预渲染）';
+  if (!restartByeFingerprint(env)) return '没生成（没配声音，或这一档不支持预渲染）';
   return lastError ? `没生成（${lastError}）` : '没生成（还没有跑过预渲染）';
 }

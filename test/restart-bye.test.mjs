@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { ensureRestartBye, restartByeLine, restartByePath, restartByeText } from '../src/restart-bye.js';
+import { ensureRestartBye, restartByeFingerprint, restartByeLine, restartByePath, restartByeText } from '../src/restart-bye.js';
 
 const DEFAULT_TEXT = 'Uh hum，我等 dsh 重启好了再说';
 
@@ -62,6 +62,19 @@ function baseConfig(dir, { adapter = null, restartBye = undefined, tts = undefin
   if (restartBye !== undefined) cfg.restartBye = restartBye;
   writeJson(dir, 'see-now.json', cfg);
 }
+
+test('指纹第 3 段是适配器路径（窗按它判断告别缓存跟没跟上）', () => {
+  const dir = makeHome();
+  const { file } = makeAdapter(dir);
+  baseConfig(dir, { adapter: file });
+  try {
+    // 段序是和 host_restart.py 的契约：版本|台词|声音签名(以适配器路径开头)|变体|pid。
+    // 2026-12-04 把变体插到了第 3 段，窗从此永远判「不匹配」，每次重启白等 8 秒。
+    const parts = restartByeFingerprint(envFor(dir)).split('|');
+    assert.equal(parts[2], file, restartByeFingerprint(envFor(dir)));
+    assert.ok(['live', 'full'].includes(parts[parts.length - 2]), parts.join('|'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('默认开：生成缓存与 meta，返回 ok', async () => {
   const dir = makeHome();
@@ -140,7 +153,7 @@ test('没配声音适配器 → not-configured', async () => {
     const r = await ensureRestartBye({ env: envFor(dir) });
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'not-configured');
-    assert.match(restartByeLine({ env: envFor(dir) }), /没配声音适配器/);
+    assert.match(restartByeLine({ env: envFor(dir) }), /没配声音/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
