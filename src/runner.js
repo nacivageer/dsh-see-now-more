@@ -271,9 +271,22 @@ export function createRunner({
    * 都从这里起，测试可以塞一个假采集，不必真的开屏 —— 否则每个生命周期用例都要跑 ffmpeg。
    */
   spawnCapture = spawnFrames,
+  /** 测试钩子：屏幕引擎探测（默认 `capture.js` 的 `pickScreenEngine`）。 */
+  pickEngine = pickScreenEngine,
+  /** 测试钩子：按窗口抓（WGC）的三段。线上不传，走真实实现。 */
+  resolveWgc = resolveWgcPython,
+  probeWindowFn = probeWindow,
+  spawnWindowCapture = spawnWindowFrames,
+  wgcFirstFrameMs = WGC_FIRST_FRAME_MS,
 } = {}) {
   let pipeline = null;   // 当前（或刚停的）引擎 —— 停采集后仍留着，好把队列里剩的图发完
   let running = false;
+  /**
+   * `start()` 的同步占位：从「检查过 running」到「running = true」之间隔着
+   * `await pickScreenEngine()`，同一 tick 的第二路调用会从这个缝里挤进来，起第二根管道
+   * （后一根覆盖 `run`，前一根成孤儿）。占位必须在**第一个 await 之前**立起来（P0-3）。
+   */
+  let starting = false;
   let run = null;
   let source = null;
   let startedAt = 0;
@@ -281,6 +294,11 @@ export function createRunner({
   let lastError = null;
   let stoppedAt = 0;
   let graceTimer = null;
+  /**
+   * 按窗口抓的「首帧超时」定时器。**teardown 必须清掉**：不清的话挂断/收工 6 秒后
+   * 它仍会看到 `pipeline === p && frames === 0`，自动改抓屏幕并把 `hungUp` 复位（P0-2）。
+   */
+  let wgcWatch = null;
   let busy = false;
   let quality = DEFAULT_QUALITY;
 
@@ -1097,6 +1115,8 @@ export function createRunner({
    */
   function teardown(why, { keepAudio = false } = {}) {
     if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+    // 首帧超时这条是「等 6 秒再决定」，收工/挂断之后它就没有决定权了 —— 必须清掉（P0-2）
+    if (wgcWatch) { clearTimeout(wgcWatch); wgcWatch = null; }
     run?.stop();
     run = null;
     running = false;
@@ -1201,12 +1221,32 @@ export function createRunner({
       .catch((e) => log(`听声音没开：${e?.message ?? e}`));
   }
 
-  async function start({ src = { kind: 'screen' }, opts = {}, quality: q = null, audio = null } = {}) {
+  /**
+   * 起采集（**单飞**）。同一 tick 里两路调用只许起一路（P0-3）。
+   *
+   * 占位必须是同步的：`if (running)` 到 `running = true` 之间隔着
+   * `await pickScreenEngine()`，那段时间两路都能通过检查，各 spawn 一根管道；
+   * 后一根覆盖 `run` 前一根就成了收不掉的孤儿。
+   */
+  async function start(args = {}) {
     /**
      * 总开关关掉时**连 `already` 都不回**：回"已经在看了"会让模型以为还能接着看，
      * 于是它继续 peek，而 peek 也已经被拦住了 —— 用户看到的是"它说在看，但什么都没给"。
      */
     if (!screenEnabled) return { blocked: 'disabled-by-user', source: null };
+    // 已经有一路在起了：不再起第二根，也不改这一次的感官模式 —— 等那一路的结果就行
+    if (starting) {
+      return { already: true, starting: true, source: null, audio: modeWanted === 'both', mode: modeWanted };
+    }
+    starting = true;
+    try {
+      return await startBody(args);
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function startBody({ src = { kind: 'screen' }, opts = {}, quality: q = null, audio = null } = {}) {
     // 新的一场开始看：上一次「只停画面」留下的标记不能带进来
     keepAudioOnStop = false;
     noteUse();
@@ -1253,13 +1293,13 @@ export function createRunner({
      */
     let srcNote = null;
     if (src.kind === 'window') {
-      const wgc = resolveWgcPython({ env: process.env });
+      const wgc = resolveWgc({ env: process.env });
       if (!wgc.ok) {
         srcNote = `按窗口抓不可用（${wgc.reason}），这次改抓屏幕 —— 被别的窗口挡住时看到的是遮挡物。`;
         log(srcNote);
         src = { kind: 'screen', ...(src.region ? { region: src.region, engine: 'gdigrab' } : {}) };
       } else {
-        const probe = probeWindow({ title: src.title, hwnd: src.hwnd });
+        const probe = probeWindowFn({ title: src.title, hwnd: src.hwnd });
         if (!probe.ok) {
           if (probe.reason === 'minimized') {
             return {
@@ -1283,7 +1323,7 @@ export function createRunner({
     if (!windowAlive()) { windowState = null; windowOpened = false; }
     let engine = src.engine ?? 'auto';
     if (src.kind === 'window') engine = 'wgc';
-    else if (src.kind === 'screen' && engine === 'auto') engine = await pickScreenEngine({ ffmpegPath });
+    else if (src.kind === 'screen' && engine === 'auto') engine = await pickEngine({ ffmpegPath });
     const size = SIZES[q] ?? SIZES[DEFAULT_QUALITY];
     /**
      * region 模式：`width/height` 是**单格**尺寸（长边 = 档位长边），不是画布。
@@ -1363,7 +1403,7 @@ export function createRunner({
     };
     const onStderr = (s2) => { if (process.env.DSH_SEE_NOW_DEBUG) log(s2.trim()); };
     run = s.kind === 'window'
-      ? spawnWindowFrames({
+      ? spawnWindowCapture({
         source: { kind: 'window', title: s.title, hwnd: s.hwnd },
         // 整窗抓：尺寸由 sidecar 缩放到画布（面积平均），管线拿到的帧永远是固定尺寸
         size: [p.constants.width, p.constants.height],
@@ -1405,8 +1445,16 @@ export function createRunner({
      * 到点没帧就自动改抓屏幕 —— 用户的口径：独占全屏时不用 WGC，换别的抓法。
      */
     if (s.kind === 'window') {
-      const wgcWatch = setTimeout(() => {
-        if (pipeline !== p || frames > 0) return;
+      // 换源重开时上一路可能还留着一个没烧完的钟：先清，别让旧钟替新管线做决定
+      if (wgcWatch) { clearTimeout(wgcWatch); wgcWatch = null; }
+      wgcWatch = setTimeout(() => {
+        wgcWatch = null;
+        /**
+         * **收工 / 挂断之后这条钟没有决定权**：teardown 不清 `pipeline`（要留着把队列里
+         * 剩的图发完），所以只判 `pipeline === p` 挡不住 —— 挂断后 6 秒它照样会
+         * teardown + start(screen)，而 start 会把 `hungUp` 复位（P0-2）。
+         */
+        if (!running || hungUp || pipeline !== p || frames > 0) return;
         pendingNote = '按窗口抓 6 秒没拿到帧（多半是 D3D 独占全屏），已自动改抓屏幕：'
           + '现在抓的是屏幕像素，被别的窗口挡住就只看到遮挡物。';
         log('按窗口抓 6 秒没帧 → 改抓屏幕');
@@ -1418,7 +1466,7 @@ export function createRunner({
           quality,
           audio: modeWanted === 'both' ? true : (modeWanted === 'vision' ? false : null),
         });
-      }, WGC_FIRST_FRAME_MS);
+      }, wgcFirstFrameMs);
       wgcWatch.unref?.();
     }
     log(`开始看 ${s.kind}${s.title ? `「${s.title}」` : ''}${engine && engine !== 'auto' ? `/${engine}` : ''} @${w}×${h}${s.region ? ` region=${s.region.x},${s.region.y},${s.region.w},${s.region.h}` : ''}`);

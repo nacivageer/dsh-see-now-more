@@ -2611,7 +2611,10 @@ async function registerAll(ctx) {
           : `${r.source.kind}`;
         return {
           text: r.already
-            ? `已经在看了${audioNote ? `，已按这个来${audioNote}` : ''}。`
+            ? (r.starting
+              // 同一 tick 的第二路：第一根管道还在起（P0-3），别说成"已经在看了"
+              ? '正在开始看，这一路不用再开一次。'
+              : `已经在看了${audioNote ? `，已按这个来${audioNote}` : ''}。`)
             : `开始看 ${srcLabel}（引擎 ${r.engine}）${audioNote}${r.warning ? `。⚠️ ${r.warning}` : '。'}`,
           // **meta 必须能无损序列化**：`runner.start()` 的返回里带着采集源（文件源含 Buffer），
           // 原样塞进 meta 会让宿主报 `value is not lossless JSON`，工具结果整个丢掉 ——
