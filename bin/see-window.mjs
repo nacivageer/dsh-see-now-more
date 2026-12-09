@@ -30,9 +30,16 @@ if (args.has('--status') || args.has('-s')) {
 }
 
 if (args.has('--close') || args.has('-c')) {
-  closeWindow();
-  say('已关掉悬浮窗');
-  process.exit(0);
+  const r = closeWindow();
+  if (r.ok) {
+    say(r.already ? '悬浮窗本来就没在跑（pid 文件已清）' : '已关掉悬浮窗');
+    process.exit(0);
+  }
+  // pid 被复用时**不杀**：说清楚，别让用户以为没反应是坏了（P0-4）
+  fail(r.reason === 'not-ours'
+    ? `没关：pid ${r.pid} 已经不是悬浮窗了（命令行里没有 window.py），没敢杀；pid 文件留着。`
+    : `没关：${r.reason}（pid ${r.pid ?? '?'}）；pid 文件留着，可以稍后再试。`);
+  process.exit(1);
 }
 
 const force = args.has('--force') || args.has('-f');

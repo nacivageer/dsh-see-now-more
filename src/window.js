@@ -746,11 +746,93 @@ function waitExit(child, ms) {
   });
 }
 
-/** 关窗（读 pid 杀掉；用户自己点 × 的话这里什么也不用做） */
-export function closeWindow() {
+/**
+ * 取某个 pid 的命令行（**只用于杀之前验身份**）。读不到返回 null，不抛。
+ *
+ * 为什么不用 `tasklist`：它只给映像名，而 `python.exe` 满机都是 —— 拿它当判据等于
+ * "是 python 就杀"，pid 复用时会杀掉用户的别的脚本。`window.py` 这几个字只出现在
+ * 真正那条命令行里。
+ *
+ * Windows 先 `wmic`（快），Win11 24H2 起被移除 → 退回 PowerShell 的 CIM 查询（约 1.5s，
+ * `--close` 这种一次性动作可以接受）。POSIX 用 `ps`。
+ */
+export function readProcessCommandLine(pid, {
+  platform = process.platform,
+  run = null,
+} = {}) {
+  const id = Number(pid);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const exec = run ?? ((cmd, args) => {
+    try {
+      return spawnSync(cmd, args, { windowsHide: true, encoding: 'utf8', timeout: 8000 });
+    } catch { return null; }
+  });
+  if (platform === 'win32') {
+    const a = exec('wmic.exe', ['process', 'where', `processid=${id}`, 'get', 'commandline', '/format:list']);
+    const line = String(a?.stdout ?? '').split(/\r?\n/).find((l) => /^CommandLine=/i.test(l));
+    if (line) return line.slice('CommandLine='.length).trim() || null;
+    // wmic 成功但没有这一行：进程不存在 / 是 System 这类没有命令行的进程
+    if (a?.status === 0) return null;
+    const b = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `(Get-CimInstance Win32_Process -Filter 'ProcessId=${id}').CommandLine`]);
+    return String(b?.stdout ?? '').trim() || null;
+  }
+  const r = exec('ps', ['-p', String(id), '-o', 'command=']);
+  return String(r?.stdout ?? '').trim() || null;
+}
+
+/**
+ * 关窗（读 pid 杀掉；用户自己点 × 的话这里什么也不用做）。
+ *
+ * **杀之前先验身份**（P0-4）：pid 会被系统复用，以前只按 pid 文件直接 `process.kill`，
+ * 窗早关了、pid 被浏览器复用时，`--close` 会把无关进程杀掉（已复现）。现在命令行里
+ * 不含 `window.py` 就不杀、不删 pid 文件，只记日志；读不到命令行同样按"不确定"处理。
+ *
+ * @returns {{ok:boolean, killed?:boolean, already?:boolean, reason?:string, pid?:number}}
+ */
+export function closeWindow({
+  log = () => {},
+  pidFile = pidPath(),
+  cmdlineOf = (pid) => readProcessCommandLine(pid),
+  kill = process.kill,
+  unlink = unlinkSync,
+} = {}) {
+  let pid = 0;
   try {
-    const pid = Number(readFileSync(pidPath(), 'utf8').trim());
-    if (Number.isInteger(pid) && pid > 0) process.kill(pid);
-  } catch { /* 已经没了 */ }
-  try { unlinkSync(pidPath()); } catch { /* 本来就没有 */ }
+    pid = Number(readFileSync(pidFile, 'utf8').trim());
+  } catch {
+    return { ok: true, already: true, reason: 'no-pid' };
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return { ok: true, already: true, reason: 'bad-pid' };
+
+  /** 进程还在不在：只认 ESRCH（"没有这个进程"），EPERM 是"有、但不归我管"。 */
+  const gone = () => {
+    try { kill(pid, 0); return false; } catch (e) { return e?.code === 'ESRCH'; }
+  };
+
+  const cmd = cmdlineOf(pid);
+  if (!cmd) {
+    if (gone()) {
+      try { unlink(pidFile); } catch { /* 本来就没有 */ }
+      return { ok: true, already: true, reason: 'gone', pid };
+    }
+    log(`[window] pid ${pid} 的命令行读不到，无法确认是悬浮窗 —— 不杀（pid 文件留着）`);
+    return { ok: false, reason: 'unknown-identity', pid };
+  }
+  if (!/window\.py/i.test(cmd)) {
+    log(`[window] pid ${pid} 不是 window.py（${cmd.slice(0, 120)}），不杀（pid 文件留着）`);
+    return { ok: false, reason: 'not-ours', pid };
+  }
+  try {
+    kill(pid);
+  } catch (e) {
+    if (e?.code === 'ESRCH') {
+      try { unlink(pidFile); } catch { /* 本来就没有 */ }
+      return { ok: true, already: true, reason: 'gone', pid };
+    }
+    log(`[window] 杀 pid ${pid} 失败：${e?.code ?? e?.message ?? e}（pid 文件留着）`);
+    return { ok: false, reason: 'kill-failed', pid };
+  }
+  try { unlink(pidFile); } catch { /* 本来就没有 */ }
+  return { ok: true, killed: true, pid };
 }
