@@ -62,6 +62,25 @@ export function pidStamp() {
   try { return statSync(pidPath()).mtimeMs; } catch { return 0; }
 }
 
+/**
+ * 起计划任务之前：**是不是已经有一个窗在启动**？（P2-4）
+ *
+ * 判据只取「pid 文件刚写过」：上一轮超时返回 false 之后，窗可能还在启动、只是还没写
+ * 心跳；这时再起第二个计划任务就是双窗/孤儿。`pidAlive` 不参与 —— 老窗活了几分钟
+ * 的 pid 文件是旧的，那是 `--force` 该杀的对象，不是"正在启动"。
+ */
+export function shouldSkipAnotherTask({
+  pidAlive = false,
+  pidAgeMs = Infinity,
+  graceSec = WINDOW_START_GRACE_SEC,
+} = {}) {
+  // 两个都要：进程活着（说明真有一个窗）+ pid 文件是刚写的（说明它还在启动，
+  // 不是活了几分钟、该被 --force 收掉的那个）。只有"刚写"没有"活着"，可能是
+  // 写完之后立刻崩了 —— 那种该让下一轮重试，不是当成成功。
+  return Boolean(pidAlive)
+    && Number.isFinite(pidAgeMs) && pidAgeMs >= 0 && pidAgeMs < graceSec * 1000;
+}
+
 /** 心跳文件：窗口每秒 touch 一次，用来区分"进程还在"和"窗口真的在画"。 */
 function heartbeatPath() {
   return join(chatDir(), 'window-heartbeat');
@@ -576,7 +595,15 @@ async function spawnViaTask({ python, script, env, settleMs = 700, log = () => {
       writeFileSync(envFile, JSON.stringify(launchEnv(env)), 'utf8');
     } catch { return false; }
   }
-  // 旧 pid 先清掉：新窗启动时会自己写一份，轮询别读到死进程
+  // 旧 pid 先清掉：新窗启动时会自己写一份，轮询别读到死进程。
+  // **但刚写过的不清**：上一轮可能已经拉起一个正在启动的窗，再 unlink + 起第二个
+  // 就是双窗/孤儿（P2-4）。
+  let pidAgeMs = Infinity;
+  try { pidAgeMs = Date.now() - statSync(pidPath()).mtimeMs; } catch { /* 没有 pid 文件 */ }
+  if (shouldSkipAnotherTask({ pidAlive: windowPidAlive(), pidAgeMs })) {
+    log(`[window] pid 文件 ${Math.round(pidAgeMs / 1000)}s 前刚写过且进程还活着，已有一个窗在启动 —— 不再起第二个计划任务`);
+    return true;
+  }
   try { unlinkSync(pidPath()); } catch { /* 本来就没有 */ }
   const { create, run } = taskArgs(WINDOW_TASK_NAME, command);
   const c = spawnSync('schtasks.exe', create, { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
@@ -589,7 +616,9 @@ async function spawnViaTask({ python, script, env, settleMs = 700, log = () => {
     log(`[window] 跑计划任务失败：${String(r?.stderr || r?.stdout || '').trim()}`);
     return false;
   }
-  const waitMs = Math.max(6000, settleMs);
+  // **等够启动宽限**：同文件注释写着"十秒以上很常见"，只等 6 秒会把正在启动的窗
+  // 判成失败，换下一个解释器时又起一个（P2-4）。
+  const waitMs = Math.max(WINDOW_START_GRACE_SEC * 1000, settleMs);
   const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
     if (windowPidAlive()) return true;
@@ -619,15 +648,6 @@ async function openWindowOnce({ force = false, log = () => {}, settleMs = 700, s
   if (process.env.DSH_SEE_NO_WINDOW === '1') return { ok: false, reason: 'disabled' };
   if (!force && windowAlive()) return { ok: true, already: true };
 
-  // force、或者 pid 还在但心跳过期（进程卡死/是空窗）才会走到这儿：
-  // 先把上一次那个进程收掉，否则会叠出两个窗口，而用户只看得见一个。
-  try {
-    const old = Number(readFileSync(pidPath(), 'utf8').trim());
-    if (Number.isInteger(old) && old > 0 && old !== process.pid) {
-      try { process.kill(old); } catch { /* 已经没了 */ }
-    }
-  } catch { /* 没有 pid 文件，正常首次启动 */ }
-
   const { script, from } = forced
     ? { script: forced, from: '调用方指定' }
     : resolveScript();
@@ -641,6 +661,9 @@ async function openWindowOnce({ force = false, log = () => {}, settleMs = 700, s
   const tried = [];
   /** 所有候选解释器上缺的包（去重后一次性报出来）—— 必须声明在循环外，否则末尾拼 reason 时看不到 */
   const missing = new Set();
+  /** 先探完解释器再杀旧窗（P2-5）：脚本被移走 / 一个解释器都不能用时，
+   *  旧窗不该先没了 —— 否则用户得到的是"窗没了，新的也没起来"。 */
+  const usable = [];
   for (const python of pythonCandidates()) {
     const probe = probePython(python);
     if (!probe.ok) {
@@ -648,7 +671,31 @@ async function openWindowOnce({ force = false, log = () => {}, settleMs = 700, s
       tried.push(`${python}（缺 ${probe.missing.join('/')}）`);
       continue;
     }
+    usable.push(python);
+  }
+  if (!usable.length) {
+    let reason = `没有能用的解释器（要带 tkinter）：${tried.join(' / ') || '一个候选都没有'}`;
+    if (missing.size) {
+      const pkgs = [...missing].join(' ');
+      reason += `\n缺 Python 包：${pkgs}。装一下：`
+        + `python -m pip install ${pkgs}`
+        + '（用上面那句报错里的那个 python；装完把窗关掉重开）。';
+    }
+    // 一个能跑的解释器都没有：**不杀旧窗**，让用户至少还有一个能用的
+    return { ok: false, reason, script, missing: [...missing] };
+  }
 
+  // 脚本 + 解释器都确认可用，才动旧窗（force、或 pid 还在但心跳过期才会走到这儿）
+  try {
+    const old = Number(readFileSync(pidPath(), 'utf8').trim());
+    if (Number.isInteger(old) && old > 0 && old !== process.pid) {
+      try { process.kill(old); } catch { /* 已经没了 */ }
+      // 杀完把 pid 文件清掉：否则 spawnViaTask 会把它当成"正在启动的窗"（P2-4）
+      try { unlinkSync(pidPath()); } catch { /* 本来就没有 */ }
+    }
+  } catch { /* 没有 pid 文件，正常首次启动 */ }
+
+  for (const python of usable) {
     const env = {
       ...process.env,
       // 关键：窗口按这个目录找 chat.jsonl，指到我们自己的目录，
