@@ -760,7 +760,7 @@ export function createPipeline(opts = {}) {
   function flushRegion(batch, t, why) {
     const n = batch.length;
     const g = gridRects(n, width, height, regionAspect);
-    const cells = batch.map((f) => ({ buffer: f.buf, w: width, h: height }));
+    const cells = batch.map((f) => ({ buffer: f.buf, w: width, h: height, via: f.via }));
     const img = composePacked({
       frames: cells, rects: g.rects, width: g.width, height: g.height, burn: 'index',
     });
@@ -936,7 +936,7 @@ export function createPipeline(opts = {}) {
     const n = strips.length
     // 每格少 1px 由 composePacked 的 `seam` 吃掉，正好当分隔线 —— 这里不额外留间距。
     const outH = rows * n
-    const cells = strips.map((s) => ({ buffer: s.buffer, w: s.w, h: s.h }))
+    const cells = strips.map((s) => ({ buffer: s.buffer, w: s.w, h: s.h, via: s.f.via }))
     const rects = cells.map((c, i) => ({
       index: i + 1, px: 0, py: i * rows, pw: bandW, ph: rows, bin: 0, seq: i,
     }))
@@ -1005,7 +1005,7 @@ export function createPipeline(opts = {}) {
      * 旧链路是「每格 alloc 中间缓冲 → coverInto → blit 到画布」，等于每格多做
      * 一次 267KB 的分配和一次同样大小的拷贝；4 格图纯搬运就是 1MB。现在零中间缓冲。
      */
-    const cells = used.map((f) => ({ src: f.buf, sw: width, sh: height }));
+    const cells = used.map((f) => ({ src: f.buf, sw: width, sh: height, via: f.via }));
     const stripH = stripHeightFor();
     const img = composePacked({
       frames: cells, rects, width, height, burn: 'index', stripH,

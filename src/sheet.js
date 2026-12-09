@@ -271,12 +271,26 @@ export function composePacked({
     for (let i = 0; i < rects.length; i += 1) {
       const r = rects[i];
       if (!frames[i]) continue;
-      if (r.via === 'mark') continue;
+      /**
+       * **积分假切点的格子不编号**（P1-5）：它是"这一段一直在变"，不是换镜头，
+       * 编号会让模型以为那是独立镜头。`via` 可能在 rects 上，也可能在 frames 上
+       * （`toRects()` 只带 geometry；pipeline 把 `via` 挂在帧上）。
+       */
+      const via = r.via ?? frames[i]?.via;
+      if (!burnsIndex(via)) continue;
       const scale = Number(r.t) >= 6 ? Math.min(2, base) : base;
       drawBadgePlain(buf, width, height, r.px + 2, r.py + 1, r.index, scale);
     }
   }
   return { buffer: buf, width, height: totalH, stripH };
+}
+
+/**
+ * 这一格要不要烧编号。**只有 `via:'mark'`（积分假切点）不烧**；cut / floor /
+ * user / now / 未知都烧 —— 宁多一个编号，也不要因为一条没传 via 的路径静默全省。
+ */
+export function burnsIndex(via) {
+  return via !== 'mark';
 }
 
 /** 把一格 rawvideo（尺寸必须等于 cellW×cellH）贴到画布上 */
