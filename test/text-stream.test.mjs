@@ -116,6 +116,37 @@ test('失败姿态：识别抛错 → 记原因、停引擎、下一帧不炸', 
   assert.doesNotThrow(() => s.onFrame(frameAt(6_001_000)));
 });
 
+test('P2-2：stop 引起的 rejection 按取消处理，1.5 秒内重开还能起 OCR', async () => {
+  const calls = [];
+  const startOcrFn = () => {
+    let rejectInFlight = null;
+    const engine = {
+      recognize: () => new Promise((_res, rej) => { rejectInFlight = rej; }),
+      stop: () => { try { rejectInFlight?.(new Error('sidecar 已停')); } catch { /* 已 settle */ } },
+      done: new Promise(() => {}),
+    };
+    calls.push(engine);
+    return engine;
+  };
+  const s = createTextStream({
+    config: CFG,
+    startOcrFn,
+    resolveFn: () => ({ ok: true, python: 'py' }),
+  });
+
+  s.onFrame(frameAt(10_000_000));
+  assert.equal(calls.length, 1);
+  s.stop();                         // 在飞的 recognize 被 reject
+  await s.settled();
+  await new Promise((r) => setImmediate(r));
+  assert.doesNotMatch(String(s.status().ocr.why ?? ''), /识别失败/);
+
+  s.onFrame(frameAt(10_001_500));   // 1.5 秒后重开
+  // 新引擎的 recognize 故意不 settle：这里只看"有没有被 retryAt 挡住"
+  assert.equal(calls.length, 2, 'stop 的 rejection 被当成失败，60 秒内没起新 OCR');
+  s.stop();
+});
+
 test('覆盖率：分母是「采样到有字」的时长，不是总采样时长', async () => {
   const f = fakeOcr({ lines: ['这是有字的这一帧'] });
   const s = createTextStream({ config: CFG, startOcrFn: f.startOcrFn, resolveFn: () => ({ ok: true, python: 'py' }) });

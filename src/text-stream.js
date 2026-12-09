@@ -47,6 +47,7 @@ export function createTextStream({
 
   let ocr = null;
   let ocrKey = '';        // w×h×scale×lang：条带尺寸变了就得重起（协议里没有逐帧头）
+  let ocrGen = 0;         // 引擎代际：stop() 后旧引擎的 reject 按"取消"处理（P2-2）
   let why = null;         // 非空 = OCR 不可用/已退出，status 里照抄
   let retryAt = 0;        // 失败之后一分钟后才允许再起进程（别变成每秒敲一次门）
   let busy = false;       // 上一帧还没回来：丢帧，不排队（排队的字幕是旧字幕）
@@ -192,8 +193,14 @@ export function createTextStream({
     busy = true;
     sampled += 1;
     const at = w;
+    /**
+     * 这一帧属于哪一代引擎（P2-2）：`stop()` 时在飞的 recognize 会 reject，那是**取消**，
+     * 不是识别失败 —— 以前它会设 `why` 并把 `retryAt` 推到 60 秒后，重开 1.5 秒也起不来。
+     */
+    const gen = ocrGen;
     inFlight = engine.recognize(band.bgra)
       .then((out) => {
+        if (gen !== ocrGen) return [];   // 已被 stop()：这一帧的结果不能再进闸门
         const lines = Array.isArray(out?.lines) ? out.lines : (out?.text ? [out.text] : []);
         if (lines.length) {
           textSpans.push({ from: at, to: at + intervalMs });
@@ -213,6 +220,8 @@ export function createTextStream({
         return lines;
       })
       .catch((e) => {
+        // stop() 引起的 rejection = 取消，不算失败；不然重开要等 60 秒（P2-2）
+        if (gen !== ocrGen) return [];
         why = `OCR 识别失败：${e?.message ?? e}`;
         retryAt = now() + 60_000;
         // 进程真的没了就别再往上写帧：下一步 status 会说原因，采集不受影响
@@ -287,6 +296,8 @@ export function createTextStream({
   }
 
   function stop() {
+    // 代际号 +1：在飞的 recognize 若因停引擎而 reject，按取消处理，不算失败（P2-2）
+    ocrGen += 1;
     const o = ocr;
     ocr = null;
     ocrKey = '';
