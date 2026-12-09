@@ -252,8 +252,20 @@ export function createHostTts({ getService, env = process.env, log = () => {}, s
       child.on('error', finish);
     });
 
+    /**
+     * **`spawn` 成功之前不许报 `spoken`**（P2-1）：`spawn(ffplay, …)` 找不到 ffplay 时
+     * 不会同步抛，而是下一个 tick 发 `error`（ENOENT）。以前第一块 PCM 一到就发
+     * `spoken`，于是"缺 ffplay"也显示成"念了"，`voiceState` 还报 speakers=1。
+     */
+    const spawned = new Promise((resolve) => {
+      if (typeof child?.once !== 'function') { resolve(true); return; }
+      child.once('spawn', () => resolve(true));
+      child.once('error', () => resolve(false));
+    });
+
     const run = (async () => {
       try {
+        if (!(await spawned)) return;   // 播放器都没起来：一个字也别报
         for (const chunk of parts) {
           if (ac.signal.aborted || job.stopped) break;
           const spec = svc.resolve({ text: chunk, voice });
@@ -261,12 +273,20 @@ export function createHostTts({ getService, env = process.env, log = () => {}, s
             if (ac.signal.aborted || job.stopped) break;
             const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
             if (!bytes.length) continue;
+            if (typeof child.stdin?.write !== 'function') { fail('播放器 stdin 不可用'); break; }
+            let wrote = false;
+            try {
+              wrote = child.stdin.write(bytes);
+            } catch (e) {
+              fail(String(e?.message ?? e));
+              break;
+            }
             if (!spoken) {
-              // 第一块音频真的到了才报 `spoken`：展示层按它把字摆出来
+              // **第一块 PCM 真的写进去了**才报 `spoken`：展示层按它把字摆出来
               spoken = true;
               try { api.emitSpoken({ text: ev.text, at: ev.at }); } catch { /* 上报失败不影响念 */ }
             }
-            if (!child.stdin?.write?.(bytes)) {
+            if (!wrote) {
               // 播放器消费不过来：等它 drain（或它已经关了），别把整段 PCM 堆在内存里
               await Promise.race([
                 new Promise((resolve) => {

@@ -80,6 +80,7 @@ function makeSpawn() {
     stdin.on('finish', () => { setImmediate(() => child.emit('close', 0)); });
     state.spawns.push({ cmd, args });
     state.children.push(child);
+    setImmediate(() => child.emit('spawn'));   // 真 spawn 成功后 Node 会发这个事件
     return child;
   };
   return { spawn, state };
@@ -191,6 +192,28 @@ test('attach：合成失败且一个字都没念 → 报 skipped，不卡住后�
     due('这一句会失败');
     await waitFor(() => events.some((e) => e.state === 'skipped'));
     assert.equal(events.some((e) => e.state === 'spoken'), false);
+  } finally {
+    detach();
+  }
+});
+
+test('P2-1：ffplay 不存在（ENOENT）→ 只报 skipped，不报 spoken', async () => {
+  const service = makeService();
+  const spawn = () => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.kill = () => {};
+    // 真 spawn 在 ENOENT 时不抛，而是下一个 tick 发 error
+    setImmediate(() => child.emit('error', Object.assign(new Error('spawn ffplay ENOENT'), { code: 'ENOENT' })));
+    return child;
+  };
+  const { api, events, due } = makeApi();
+  const adapter = createHostTts({ getService: () => service, spawn, env: {} });
+  const detach = await adapter.attach(api);
+  try {
+    due('缺播放器');
+    await waitFor(() => events.some((e) => e.state === 'skipped'));
+    assert.equal(events.some((e) => e.state === 'spoken'), false, 'ENOENT 仍报了 spoken');
   } finally {
     detach();
   }
