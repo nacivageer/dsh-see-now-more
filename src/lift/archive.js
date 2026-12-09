@@ -71,12 +71,15 @@ function writeAtomic(file, data) {
   renameSync(tmp, file);
 }
 
-function readIndex(root, day) {
+function readIndex(root, day, read = readFileSync) {
   let text = '';
   try {
-    text = readFileSync(archiveIndexFile(root, day), 'utf8');
-  } catch {
-    return [];
+    text = read(archiveIndexFile(root, day), 'utf8');
+  } catch (e) {
+    // 没有索引 = 空（第一次写）；**其它读失败要抛出去**，别把"读不到"当成"空的"
+    // 再让下一次 writeIndex 用残缺 entries 整份覆盖（P1-4）。
+    if (e?.code === 'ENOENT') return [];
+    throw e;
   }
   const out = [];
   for (const line of text.split('\n')) {
@@ -114,6 +117,9 @@ export function createLiftArchive({
   toleranceMs = ARCHIVE_TOLERANCE_MS,
   keepDays = ARCHIVE_KEEP_DAYS,
   now = () => Date.now(),
+  /** 测试注入口：读索引 / 删文件（默认 node:fs）。失败要能被注入，不然 P1-4 两条都验不了。 */
+  readFile = readFileSync,
+  removeSync = rmSync,
 } = {}) {
   if (!root || typeof root !== 'string') throw new Error('createLiftArchive 需要 root（由 runner 给路径）');
   const span = Number(windowMs) > 0 ? Number(windowMs) : ARCHIVE_WINDOW_MS;
@@ -139,15 +145,17 @@ export function createLiftArchive({
     for (const e of names) {
       if (!e.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(e.name)) continue;
       if (e.name >= cutoff) continue;
-      try { rmSync(join(root, e.name), { recursive: true, force: true }); } catch { /* 占用就下次 */ }
+      try { removeSync(join(root, e.name), { recursive: true, force: true }); } catch { /* 占用就下次 */ }
     }
   }
 
   function ensureDay(at) {
     const day = dayKey(at);
     if (!loaded.has(day)) {
+      // 先读成功再记 loaded：读失败时下一次还要重试，不能把这一天永久当"空"
+      const rows = readIndex(root, day, readFile);
       loaded.add(day);
-      entries.push(...readIndex(root, day));
+      entries.push(...rows);
     }
     pruneDays(at);
   }
@@ -159,29 +167,56 @@ export function createLiftArchive({
     if (prev !== dayKey(at)) ensureDay(at - span);
   }
 
-  function writeIndex(day) {
-    const rows = entries
-      .filter((e) => e.day === day)
+  function writeIndex(day, { merge = false } = {}) {
+    let rows = entries.filter((e) => e.day === day);
+    /**
+     * **重写前合并磁盘上的现有条目**（P1-4）：`ensureDay` 读失败时内存里可能是残缺的，
+     * 整份覆盖会把当天已落盘的帧从 catalog 里抹掉。合并只按 `file` 去重，不改已有行；
+     * 读不到磁盘就别写 —— 宁可这次少记一条，也不拿残缺版本盖上去。
+     */
+    if (merge) {
+      let disk = null;
+      try {
+        disk = readIndex(root, day, readFile);
+      } catch (e) {
+        lastError = `索引读失败，暂不重写：${e?.message ?? e}`;
+        return false;
+      }
+      const seen = new Set(rows.map((e) => e.file));
+      for (const e of disk) {
+        if (seen.has(e.file)) continue;
+        rows.push(e);
+        seen.add(e.file);
+      }
+    }
+    const lines = rows
       .sort((a, b) => a.at - b.at)
       .map((e) => JSON.stringify({ at: e.at, file: e.file, w: e.w, h: e.h, bytes: e.bytes }));
     try {
       mkdirSync(archiveDayDir(root, day), { recursive: true });
-      writeAtomic(archiveIndexFile(root, day), rows.length ? `${rows.join('\n')}\n` : '');
+      writeAtomic(archiveIndexFile(root, day), lines.length ? `${lines.join('\n')}\n` : '');
+      return true;
     } catch (e) {
       lastError = `索引写失败：${e?.message ?? e}`;
+      return false;
     }
   }
 
-  /** 淘汰超过窗口的帧；删文件 + 重写受影响日期的索引。 */
+  /** 淘汰超过窗口的帧；**删成功才移出索引**（P1-4：挪出再删，删失败就成孤儿）。 */
   function prune(at) {
     const cutoff = at - span;
     const dead = entries.filter((e) => e.at < cutoff);
     if (!dead.length) return;
     const days = new Set(dead.map((e) => e.day));
-    entries = entries.filter((e) => e.at >= cutoff);
+    const removed = new Set();
     for (const e of dead) {
-      try { rmSync(e.path, { force: true }); } catch { /* 删不掉下次再删 */ }
+      try {
+        removeSync(e.path, { force: true });
+        removed.add(e);
+      } catch { /* 删不掉（占用/权限）：条目留在索引里，下次再试 */ }
     }
+    if (!removed.size) return;
+    entries = entries.filter((e) => !removed.has(e));
     for (const day of days) writeIndex(day);
   }
 
@@ -213,7 +248,8 @@ export function createLiftArchive({
       writeFileSync(tmp, png);
       renameSync(tmp, full);
       entries.push({ day, at: t, file, path: full, w: dw, h: dh, bytes: png.length });
-      writeIndex(day);
+      // 追加走合并：万一这一轮没把磁盘上的旧条目读全，也别把它们冲掉（P1-4）
+      writeIndex(day, { merge: true });
       return true;
     } catch (e) {
       lastError = `低清留底写失败：${e?.message ?? e}`;
@@ -289,7 +325,7 @@ export function createLiftArchive({
   /** 停留底（开始看画面 / 收工）时清掉：上一场的帧不许冒充现在。 */
   function clear() {
     for (const day of loaded) {
-      try { rmSync(archiveDayDir(root, day), { recursive: true, force: true }); } catch { /* 占用就下次 */ }
+      try { removeSync(archiveDayDir(root, day), { recursive: true, force: true }); } catch { /* 占用就下次 */ }
     }
     entries = [];
     loaded.clear();
