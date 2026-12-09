@@ -2629,6 +2629,8 @@ async function registerAll(ctx) {
        * 要不要叫醒模型（`loop.js` 的 `maybeWakeFromAudio`），模型自己决定抬不抬头。
        */
       if (action === 'listen') {
+        // 总开关关着时「只留耳朵」也拒：它要抓屏留底（P0-1）。
+        if (!runner.enabled()) return disabledByUser('仅监听要抓屏留底，所以也开不了。');
         const lp = ensureLoop(null, { listen: true });
         lp?.enterListen?.();
         lp?.setPinned?.(false);
@@ -2854,6 +2856,8 @@ async function registerAll(ctx) {
        * 块内 (u,v) 的屏幕坐标就是 region 左上角 + (u,v)，可以直接喂给 `pointer`。
        */
       if (action === 'crop') {
+        // 截块本身就是抓屏，总开关关着时一并拒（P0-1）。
+        if (!runner.enabled()) return disabledByUser('截块也要先抓一张屏，所以开不了。');
         const v = validateCropRegion(args.region);
         if (!v.ok) {
           return { text: `crop 参数不对：${v.detail}`, meta: { ok: false, reason: v.reason, detail: v.detail } };
@@ -2949,6 +2953,8 @@ async function registerAll(ctx) {
             meta: { ok: true, region: null },
           };
         }
+        // 总开关关着时：读数和取框都要抓屏，一律不干；上面「取消框」不抓屏，照旧放行（P0-1）。
+        if (!runner.enabled()) return disabledByUser('血条要先抓一张屏，所以开不了。');
         if (args.read === true || args.read === 'true' || args.read === 1) {
           const cfg = loadBloodbar();
           if (!cfg.region) {

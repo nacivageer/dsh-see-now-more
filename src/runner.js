@@ -370,6 +370,8 @@ export function createRunner({
   }
 
   async function startLiftCapture({ region = undefined, src: fixedSrc = null } = {}) {
+    // 总开关关着时留底也不许起：它抓的是屏幕、写的是磁盘（P0-1，2026-12-09）。
+    if (!screenEnabled) return { enabled: false, ok: false, reason: 'disabled' };
     if (!liftOn) return { enabled: false, ok: false, reason: 'disabled' };
     if (liftRun || liftStarting) return { enabled: true, ok: true, reason: 'already' };
     liftWanted = true;
