@@ -72,7 +72,9 @@ export function saveTextRegion(region, env = process.env) {
     return null;
   }
   let cfg = {};
-  try { cfg = JSON.parse(readFileSync(path, 'utf8')) ?? {}; } catch { cfg = {}; }
+  // **读之前剥 BOM**：PowerShell 5.1 的 `Set-Content -Encoding UTF8` 会带 BOM，`JSON.parse`
+  // 遇到它直接抛；以前 catch 成 `{}`，写回就把 mode / session 这些键整份覆盖掉（P1-1）。
+  try { cfg = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) ?? {}; } catch { cfg = {}; }
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) cfg = {};
   const text = cfg.text && typeof cfg.text === 'object' && !Array.isArray(cfg.text) ? { ...cfg.text } : {};
   text.region = { x, y, w, h, sw, sh };
@@ -88,7 +90,8 @@ export function saveTextRegion(region, env = process.env) {
 export function clearTextRegion(env = process.env) {
   const path = tuningPath(env);
   let cfg = {};
-  try { cfg = JSON.parse(readFileSync(path, 'utf8')) ?? {}; } catch { return false; }
+  // 同 saveTextRegion：带 BOM 的文件也要能读，否则清框会被当成"没框过"（P1-1）
+  try { cfg = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) ?? {}; } catch { return false; }
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return false;
   if (!cfg.text || typeof cfg.text !== 'object' || !Object.hasOwn(cfg.text, 'region')) return false;
   delete cfg.text.region;

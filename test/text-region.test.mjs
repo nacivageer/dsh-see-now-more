@@ -128,6 +128,39 @@ test('saveTextRegion / clearTextRegion：只动 text.region，别的键和解码
   assert.ok(existsSync(path));
 });
 
+test('P1-1：带 BOM 的 see-now.json 读写都不丢键', () => {
+  const home = mkdtempSync(join(tmpdir(), 'seenow-textregion-bom-'));
+  const env = { DSH_HOME: home };
+  const path = join(home, 'see-now.json');
+  const base = {
+    mode: 'vision',
+    session: 'session-bom',
+    restartBye: true,
+    maxAutonomousWakes: 8,
+    text: { fps: 2 },
+  };
+  writeFileSync(path, `\uFEFF${JSON.stringify(base)}`, 'utf8');
+
+  const saved = saveTextRegion(BOX, env);
+  assert.equal(saved, path);
+  const raw = readFileSync(path);
+  assert.notDeepEqual([...raw.subarray(0, 3)], [0xef, 0xbb, 0xbf], '写回仍要无 BOM');
+  const cfg = JSON.parse(raw.toString('utf8'));
+  for (const k of ['mode', 'session', 'restartBye', 'maxAutonomousWakes']) {
+    assert.deepEqual(cfg[k], base[k], `BOM 输入下 ${k} 被覆盖掉了`);
+  }
+  assert.deepEqual(cfg.text.region, BOX);
+  assert.equal(cfg.text.fps, 2, 'text 段里别的设置要留着');
+
+  // 清框那一路也要认 BOM：把刚写好的文件重新带上 BOM 再清
+  writeFileSync(path, `\uFEFF${JSON.stringify(cfg)}`, 'utf8');
+  assert.equal(clearTextRegion(env), true);
+  const after = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(after.text.region, undefined);
+  assert.equal(after.mode, 'vision', '清框不许把 mode 冲掉');
+  assert.equal(after.session, 'session-bom');
+});
+
 // ---------------------------------------------------------------- 文字流
 
 function fakeStream(cfgOverrides) {
