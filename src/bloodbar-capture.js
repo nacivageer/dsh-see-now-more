@@ -120,6 +120,8 @@ export async function readBloodbarOnce({
  */
 export async function readBloodbarWindowOnce({
   window: title, region, threshold, timeoutMs = READ_TIMEOUT_MS,
+  /** 只给单测注入假 sidecar 用；生产走默认值（和 `ocr.js` 的 `spawnFn` 同款）。 */
+  spawnFn = spawnWindowFrames,
 } = {}) {
   if (!region || !(Number(region.w) > 0) || !(Number(region.h) > 0)) {
     return { ok: false, reason: 'no-region' };
@@ -132,7 +134,7 @@ export async function readBloodbarWindowOnce({
 
   let run;
   try {
-    run = spawnWindowFrames({
+    run = spawnFn({
       source: { kind: 'window', title: String(title) },
       region: { x: Number(region.x), y: Number(region.y), w, h },
       fps: 2,
@@ -148,7 +150,10 @@ export async function readBloodbarWindowOnce({
   run.done.catch((e) => { failure = failure ?? String(e?.message ?? e); });
 
   const t0 = Date.now();
-  while (!buf && Date.now() - t0 < timeoutMs) {
+  // **和屏幕版（`:90`）保持一致**：sidecar 立刻失败（窗口不存在 / 标题不匹配）时，
+  // `onStderr` 或 `run.done` 已经置了 `failure`，这里必须早退；只看超时的话，
+  // 最常见的「窗口没找着」要白等满 timeoutMs（默认 8 秒）。
+  while (!buf && !failure && Date.now() - t0 < timeoutMs) {
     await new Promise((r) => setTimeout(r, 50));
   }
   try { run.stop(); } catch { /* 已经退了 */ }

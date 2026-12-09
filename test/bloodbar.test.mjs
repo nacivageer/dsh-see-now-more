@@ -448,3 +448,21 @@ test('bloodbarTailText：唤醒文案末尾那行——有读数才加，没读�
   assert.match(line, /^\n🩸 血条 4%（684\/17638）/);
   assert.match(line, /不用为它单独开画面/);
 });
+
+test('readBloodbarWindowOnce：sidecar 立刻失败时不等满 timeoutMs（交叉审计第二轮）', async () => {
+  const started = Date.now();
+  // 假 sidecar：起不来的那一下 done 就 reject，一帧都不给
+  const run = { stop() {}, done: Promise.reject(new Error('窗口没找着')) };
+  const r = await readBloodbarWindowOnce({
+    window: '不存在的窗口',
+    region: { x: 0, y: 0, w: 4, h: 2 },
+    timeoutMs: 2000,
+    spawnFn: () => run,
+  });
+  const ms = Date.now() - started;
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'no-frame');
+  assert.match(String(r.detail), /窗口没找着/);
+  // 修之前这里会等满 2000ms；给足调度余量，只要不是「等满」就算过
+  assert.ok(ms < 800, `应该立刻返回，实际等了 ${ms}ms`);
+});
