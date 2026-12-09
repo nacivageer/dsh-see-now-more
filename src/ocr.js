@@ -40,6 +40,16 @@ export function ocrScript() {
 /** 一帧识别的上限：实测 12–92ms，给 3 秒是防卡死，不是等它慢。 */
 export const OCR_TIMEOUT_MS = 3000;
 
+/**
+ * 占位上限：sidecar **卡住但不退出**（不回行、也不 close）时，超时占位没人消费，
+ * 会一秒一个地涨下去。超过这个数就判死：标 `dead`、`child.kill()`，把「重起」交给调用方
+ * （`runner.js` 的 `scheduleBloodbarOcrRestart`、`text-stream.js` 的 `retryAt`）。
+ *
+ * 16 的来源：正常一帧 12–92ms，1 fps 下 16 秒没回一行已经不是「慢」；再留着也只是
+ * 让内存与队列继续长，而那期间没有一次识别是有效的。
+ */
+export const OCR_ABANDONED_LIMIT = 16;
+
 /** 预处理参数：4× Lanczos + 240px 黑底画布（2026-11-16 实测，3× 丢位、6× 带噪）。 */
 export const OCR_SCALE = 4;
 export const OCR_CANVAS_H = 240;
@@ -142,14 +152,40 @@ export function startOcr({
   let dead = null;         // 一旦非空：不再写帧，所有等待都 reject
   let ready = false;
   let frames = 0;
+  /** 队列里现存的占位条数（迟到的应答吃掉一条就减一）。 */
+  let abandoned = 0;
 
   const fail = (err) => {
     if (!dead) dead = err;
     while (pending.length) {
       const p = pending.shift();
       if (p.timer) clearTimeout(p.timer);
-      if (!p.abandoned) p.reject(dead);
+      if (p.abandoned) continue;
+      p.reject(dead);
     }
+    abandoned = 0;
+  };
+
+  /**
+   * 把一条等待项标成占位（**不删**：那一帧已经进了 sidecar，迟到的那行必须由它吃掉），
+   * 并在占位数越过上限时判死。
+   *
+   * 判死只做两件事：立 `dead`（不再收新帧）、杀子进程（别再占着一个 Python）。
+   * 重起不在这一层做 —— 调用方各自有节奏（血条 3 次退避、字幕流 60 秒后再敲），
+   * 在这里重起会把两套退避叠在一起。
+   */
+  const markAbandoned = (p) => {
+    p.abandoned = true;
+    p.resolve = null;
+    p.reject = null;
+    abandoned += 1;
+    if (abandoned <= OCR_ABANDONED_LIMIT) return;
+    const err = new Error(
+      `ocr-hung：sidecar 连续 ${abandoned} 帧没回行（上限 ${OCR_ABANDONED_LIMIT} 条占位）`,
+    );
+    err.code = 'ocr-hung';
+    fail(err);
+    try { child.kill(); } catch { /* 已经退了 */ }
   };
 
   child.stdout.setEncoding('utf8');
@@ -165,7 +201,7 @@ export function startOcr({
       if (!p) continue;
       if (p.timer) clearTimeout(p.timer);
       // 已经超时 / 被丢弃的请求留下的占位：这行是它迟到的应答，吞掉，别配给下一个
-      if (p.abandoned) continue;
+      if (p.abandoned) { abandoned = Math.max(0, abandoned - 1); continue; }
       let out = null;
       try { out = JSON.parse(line); } catch { out = { error: 'bad-json' }; }
       if (out && out.error) p.reject(new Error(String(out.error)));
@@ -208,10 +244,8 @@ export function startOcr({
       const dropped = live[0];
       clearTimeout(dropped.timer);
       dropped.timer = null;
-      dropped.abandoned = true;
       const rejectDropped = dropped.reject;
-      dropped.resolve = null;
-      dropped.reject = null;
+      markAbandoned(dropped);
       rejectDropped?.(new Error('ocr-busy'));
     }
     return new Promise((resolve, reject) => {
@@ -220,9 +254,7 @@ export function startOcr({
         if (p) {
           // 不删：这一帧已经在 sidecar 里，迟到的那行必须由这个占位吃掉
           p.timer = null;
-          p.abandoned = true;
-          p.resolve = null;
-          p.reject = null;
+          markAbandoned(p);
         }
         reject(new Error('ocr-timeout'));
       }, timeoutMs);

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 
-import { startOcr } from '../src/ocr.js';
+import { startOcr, OCR_ABANDONED_LIMIT } from '../src/ocr.js';
 
 const W = 2;
 const H = 2;
@@ -88,5 +88,25 @@ test('ocr：超过三帧在飞时丢最旧的活请求，后面的响应仍按�
   for (let i = 1; i <= 4; i += 1) child.reply({ text: `frame-${i}` });
   const outs = await Promise.all([p2, p3, p4]);
   assert.deepEqual(outs.map((x) => x.text), ['frame-2', 'frame-3', 'frame-4']);
+  o.stop();
+});
+
+test('ocr：sidecar 卡住不回行，占位堆到上限就判死并杀进程', async () => {
+  // 这条对应 GLM 复核指出的边界：卡住但不退出的 sidecar 不会触发 close，
+  // 占位会一秒一个地涨；上限之后必须有人判死，否则队列只增不减。
+  const child = fakeSidecar();
+  let killed = 0;
+  child.kill = () => { killed += 1; };
+  const o = startOcr({ w: W, h: H, python: 'fake-python', timeoutMs: 5, spawnFn: () => child });
+
+  for (let i = 0; i <= OCR_ABANDONED_LIMIT; i += 1) {
+    await assert.rejects(o.recognize(FRAME), /ocr-timeout/);
+  }
+  assert.equal(killed, 1, '越过上限要杀子进程（不然它一直占着一个 Python）');
+
+  // 判死之后不再收帧，立刻以 ocr-hung 拒绝（不写进 sidecar，也就不再新增占位）
+  const before = child.stdin.frames.length;
+  await assert.rejects(o.recognize(FRAME), (e) => e.code === 'ocr-hung');
+  assert.equal(child.stdin.frames.length, before, '判死之后不许再往 sidecar 写帧');
   o.stop();
 });

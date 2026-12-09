@@ -278,6 +278,11 @@ export function createRunner({
   probeWindowFn = probeWindow,
   spawnWindowCapture = spawnWindowFrames,
   wgcFirstFrameMs = WGC_FIRST_FRAME_MS,
+  /** 测试钩子：OCR 探针与 sidecar 启动（默认走 `ocr.js`；线上不传）。 */
+  resolveOcrFn = resolveOcrPython,
+  startOcrFn = startOcr,
+  /** 血条数字识别判死后，隔多久再起一次（毫秒，按第几次退避）。测试钩子：线上不传。 */
+  ocrRetryMs = 5000,
 } = {}) {
   let pipeline = null;   // 当前（或刚停的）引擎 —— 停采集后仍留着，好把队列里剩的图发完
   let running = false;
@@ -520,6 +525,9 @@ export function createRunner({
   let bloodbarOcr = null;
   let bloodbarOcrWhy = null;
   let bloodbarOcrBusy = false;
+  /** 数字识别判死后的重起定时器 / 重起次数（见 `scheduleBloodbarOcrRestart`）。 */
+  let bloodbarOcrRetry = null;
+  let bloodbarOcrRetries = 0;
 
   /**
    * 屏幕文字流（P1 第 2 步）。
@@ -643,13 +651,13 @@ export function createRunner({
 
   function startBloodbarOcr(region) {
     if (bloodbarOcr) return;
-    const probe = resolveOcrPython();
+    const probe = resolveOcrFn();
     if (!probe.ok) {
       bloodbarOcrWhy = probe.reason ?? 'no-winrt';
       return;
     }
     try {
-      const o = startOcr({
+      const o = startOcrFn({
         w: region.w,
         h: region.h,
         python: probe.python,
@@ -660,10 +668,21 @@ export function createRunner({
         onReady: () => { bloodbarOcrWhy = null; },
       });
       bloodbarOcr = o;
-      o.done.catch((e) => {
-        if (bloodbarOcr === o) bloodbarOcr = null;
-        bloodbarOcrWhy = `OCR 退出：${e?.message ?? e}`;
-        log(`血条：数字识别停了（${e?.message ?? e}），比例照报`);
+      o.done.then(() => {
+        // 自己停的 / 换配置时已经起了新的：这一只的退出不算故障，别去改新实例的状态
+        if (bloodbarOcr !== o) return;
+        bloodbarOcr = null;
+        bloodbarOcrWhy = 'OCR 退出（正常结束）';
+        log('血条：数字识别停了（正常结束），比例照报');
+        scheduleBloodbarOcrRestart('退出');
+      }, (e) => {
+        if (bloodbarOcr !== o) return;
+        bloodbarOcr = null;
+        // `ocr-hung`：sidecar 卡住不回行，`ocr.js` 按占位上限判死后杀掉的
+        const hung = e?.code === 'ocr-hung';
+        bloodbarOcrWhy = hung ? `OCR 卡死（${e?.message ?? e}）` : `OCR 退出：${e?.message ?? e}`;
+        log(`血条：数字识别停了（${bloodbarOcrWhy}），比例照报`);
+        scheduleBloodbarOcrRestart(hung ? '卡死' : '退出');
       });
     } catch (e) {
       bloodbarOcr = null;
@@ -671,10 +690,39 @@ export function createRunner({
     }
   }
 
+  /**
+   * 数字识别那一侧没了（退出 / 卡死判死）之后，还在仅监听就再起一次。
+   *
+   * **为什么要重起**：`ocr.js` 对「卡住但不退出」的 sidecar 只做判死 + kill（那是唯一
+   * 能自己观察到的边界），不管重起；以前血条路径没有重起，于是 OCR 一死就直接只剩比例，
+   * 要等用户重新进一次仅监听。这里按与采集重试同一套退避补上，上限 3 次。
+   *
+   * **不靠 `onReady` 清计数**：卡死的周期是「起 → 认几帧 → 卡 16 秒 → 杀」，每次都
+   * ready 一次；按 ready 清零就等于无限重启。改成**认出一帧**才清零（在 `recognize`
+   * 的成功分支里），这样反复卡死的实例最多试 3 次就停手。
+   */
+  function scheduleBloodbarOcrRestart(why) {
+    if (!bloodbarWanted || !bloodbarRun || bloodbarOcr || bloodbarOcrRetry) return;
+    if (bloodbarOcrRetries >= 3) {
+      log(`血条：数字识别${why}，重起 3 次仍不行 —— 先只用比例（重新进仅监听会再试）`);
+      return;
+    }
+    bloodbarOcrRetries += 1;
+    const wait = ocrRetryMs * bloodbarOcrRetries;
+    bloodbarOcrRetry = setTimeout(() => {
+      bloodbarOcrRetry = null;
+      if (bloodbarWanted && bloodbarRun && !bloodbarOcr) startBloodbarOcr(bloodbar.region);
+    }, wait);
+    bloodbarOcrRetry.unref?.();
+    log(`血条：数字识别${why}，${wait / 1000}s 后再起一次（第 ${bloodbarOcrRetries} 次）`);
+  }
+
   function stopBloodbarOcr() {
     const o = bloodbarOcr;
     bloodbarOcr = null;
     bloodbarOcrBusy = false;
+    if (bloodbarOcrRetry) { clearTimeout(bloodbarOcrRetry); bloodbarOcrRetry = null; }
+    bloodbarOcrRetries = 0;
     try { o?.stop(); } catch { /* 已经退了 */ }
   }
 
@@ -735,6 +783,8 @@ export function createRunner({
           bloodbarOcrBusy = true;
           const at = reading.at;
           bloodbarOcr.recognize(f.buf).then((out) => {
+            // 认出一帧 = 这一路真的在工作：重起计数归零（见 scheduleBloodbarOcrRestart）
+            bloodbarOcrRetries = 0;
             if (!out || !Number.isFinite(out.cur) || !Number.isFinite(out.max) || out.max <= 0) return;
             for (let i = bloodbarTrack.length - 1; i >= 0; i -= 1) {
               if (bloodbarTrack[i].at === at) {
