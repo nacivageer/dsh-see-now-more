@@ -1642,6 +1642,14 @@ export function createListener({
       return { ok: false, reason };
     }
 
+    // 等设备这几秒里被 stop() 切走了：这一轮作废，别再把自己写回"在听"（P2-6）
+    if (gen !== generation) {
+      child = null;
+      enabled = false;
+      reason = '停了';
+      return { ok: false, reason };
+    }
+
     enabled = true;
     reason = '在听';
     timer = setInterval(() => {

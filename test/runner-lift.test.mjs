@@ -151,6 +151,22 @@ test('stopVision 只停画面：留底接着跑（进仅监听那条路不许把
   runner.stop();
 });
 
+test('P2-6：看画面后再进仅监听，留底要重新起来（不是只有第一次）', async () => {
+  const cap = fakeCapture();
+  const runner = mk(cap);
+
+  await runner.listenOnly({ audio: false, region: null });
+  assert.equal(cap.calls.length, 1);
+  await runner.start({ src: { kind: 'file', path: 'C:/tmp/lift-test.mp4' } });
+  assert.equal(cap.calls[0].stopped, true, '看画面时留底要停');
+  assert.equal(runner.status().lift.capturing, false);
+
+  await runner.listenOnly({ audio: false, region: null });
+  assert.equal(cap.calls.length, 3, '看画面后回仅监听，留底没有重新起');
+  assert.equal(runner.status().lift.capturing, true);
+  runner.stop();
+});
+
 test('framePng：按 t0 取出那一刻的帧并落成 PNG（瞥要用它）', async () => {
   const cap = fakeCapture();
   const runner = mk(cap);

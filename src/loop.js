@@ -289,6 +289,43 @@ export function windowVerdict({ wasOpen = false, alive = false, pidAlive = false
 }
 
 /**
+ * 「这一次携带新台词去叫醒」的纯判据（P2-6）。
+ *
+ * 原来的写法在判节奏门之前就把 `lastLineTotal` 推进了：被节奏门挡回时，这句台词
+ * 已经被当成"消费过"，下一拍不再算 fresh，只能等 15 分钟的 idle 兜底。
+ * 现在只返回「该不该叫」和「叫的时候要不要消费」，消费动作由调用方放在**叫醒成功之后**。
+ */
+export function lineWakeGate({
+  lineTotal = 0,
+  lastLineTotal = 0,
+  lastWakeAt = 0,
+  now = Date.now(),
+  lineGapMs = LINE_WAKE_GAP_MS,
+  idleWakeMs = IDLE_WAKE_MS,
+} = {}) {
+  const fresh = Number(lineTotal) > Number(lastLineTotal);
+  const gapOk = now - Number(lastWakeAt) >= lineGapMs;
+  const idleDue = !lastWakeAt || now - Number(lastWakeAt) >= idleWakeMs;
+  return { proceed: (fresh && gapOk) || idleDue, consume: fresh && gapOk };
+}
+
+/**
+ * 任务模式的 missed 水位（P2-6）：重建管线后 `stats.sheets` 从 1 重新数，
+ * `lastMissedSeq` 若停在 42，`sheetSeq > lastMissedSeq` 永远不成立 —— `missed.jsonl`
+ * 静默断记。序号往回走 = 换了管线，水位归零；`lastKey` 也要清，否则新管线的
+ * `#3` 会被上一轮的 `#3` 挡住。
+ */
+export function missedWatermarkAfter({ sheetSeq = 0, lastSheetSeq = -1, lastMissedSeq = 0 } = {}) {
+  const restart = Number.isFinite(lastSheetSeq) && lastSheetSeq >= 0
+    && Number(sheetSeq) < Number(lastSheetSeq);
+  return {
+    restart,
+    lastSheetSeq: Number(sheetSeq),
+    lastMissedSeq: restart ? 0 : Number(lastMissedSeq),
+  };
+}
+
+/**
  * 关窗说明。**不投 followup**（那会进排队消息区），由 `runner.note()` 挂着，
  * 下一次工具结果带走 —— 和陪看的 `markHungUp` 同一个路子。
  */
@@ -554,6 +591,23 @@ export function startLoop({
       appendSpoken('meta', '（先只听着，画面先不看了。听到值得看的我会自己抬眼看。）', { speak: false });
     } catch { /* 写不进不影响听 */ }
   };
+  /**
+   * 自动进仅监听时把**留底那一路补起来**（P2-6）。
+   *
+   * `enterListen()` 只 `stopVision()`；而留底在最近一次 `start()`（看画面）里被停了。
+   * `see_now({action:"listen"})` 那条路自己会调 `listenOnly`，循环自动进的这条不会 ——
+   * 不补的话「黑听 → 抬眼」拿不到帧。只在耳朵开着时补：纯视觉档没有这条路。
+   *
+   * 放在循环内部、不放进 `enterListen()`：index 的 listen action 会在 `enterListen()`
+   * 之后带 region 调 `listenOnly`，那里抢先起一路会把 region 吃掉。
+   */
+  const ensureListenCapture = () => {
+    try {
+      const ears = runner.status?.()?.listen?.enabled;
+      if (ears) void runner.listenOnly?.({ audio: true })?.catch?.(() => {});
+    } catch { /* 起不来不影响听 */ }
+  };
+
   /** 自己抬眼看：停着的画面重新拉起来（模型决定"值得看"时调用）。 */
   const leaveListen = () => {
     if (mode !== 'listen') return false;
@@ -601,6 +655,8 @@ export function startLoop({
   let lastHeartbeatAt = 0;
   /** 任务模式里已经记进 `missed.jsonl` 的出图序号（每张图只记一次） */
   let lastMissedSeq = 0;
+  /** 上一拍看到的出图序号：序号往回走 = 管线重建，水位要归零（P2-6） */
+  let lastSheetSeq = -1;
   /** 血条（P1c）：上一次因为低血记「瞥」的时刻（冷却用；0 = 还没记过）。 */
   let lastBloodbarGlanceAt = 0;
 
@@ -947,7 +1003,7 @@ export function startLoop({
           try { runner.setAutoOpenWindow?.(closeMode === 'rise'); } catch { /* 老 runner 没这个方法 */ }
           // `ghost` 之外都停画面（`enterListen` 顺手把 `pausedByListen` 立起来，
           // 下面 ② 才不会把"我们自己停的"当成 capture-stopped）
-          if (closeMode !== 'ghost') enterListen();
+          if (closeMode !== 'ghost') { enterListen(); ensureListenCapture(); }
         }
       }
 
@@ -1052,7 +1108,7 @@ export function startLoop({
           }),
           windowOpen: winOpenNow,
         });
-        if (act === 'listen') { enterListen(); return; }
+        if (act === 'listen') { enterListen(); ensureListenCapture(); return; }
         if (act === 'stop') { stop('idle'); return; }
       }
 
@@ -1064,6 +1120,13 @@ export function startLoop({
       if (pending > 0 && lastPending === 0) pendingPulse += 1;
       lastPending = pending;
       const sheetSeq = Number(st.sheets ?? st.stats?.sheets ?? 0);
+      const wm = missedWatermarkAfter({ sheetSeq, lastSheetSeq, lastMissedSeq });
+      if (wm.restart) {
+        lastKey = null;   // 新管线的 #N 不能拿旧管线的 #N 去挡
+        log(`出图序号回退（${lastSheetSeq} → ${sheetSeq}），按换管线处理：missed 水位归零`);
+      }
+      lastSheetSeq = wm.lastSheetSeq;
+      lastMissedSeq = wm.lastMissedSeq;
       /**
        * 任务模式：每出一张图记一行「错过了什么」。
        * 放在 `key` 判重**之前** —— 图堆在队列里没人取时 key 不变，但用户确实错过了。
@@ -1082,17 +1145,12 @@ export function startLoop({
       // 现在：听到新台词才叫（最快 LINE_WAKE_GAP_MS 一次，间隔不够时不消费这句话，
       // 到点了再叫）；一句话都没听到时每 IDLE_WAKE_MS 兜底叫一次，
       // 防止「纯画面、无配音」的内容被彻底漏掉。
+      let consumeLineTo = null;
       if (!scene) {
-        const nowMs = Date.now();
         const lineTotal = Number(st.listen?.total ?? 0);
-        const freshLine = lineTotal > lastLineTotal;
-        const lineGapOk = nowMs - lastWakeAt >= LINE_WAKE_GAP_MS;
-        const idleDue = lastWakeAt === 0 || nowMs - lastWakeAt >= IDLE_WAKE_MS;
-        if (freshLine && lineGapOk) {
-          lastLineTotal = lineTotal;
-        } else if (!idleDue) {
-          return;
-        }
+        const g = lineWakeGate({ lineTotal, lastLineTotal, lastWakeAt });
+        if (!g.proceed) return;
+        if (g.consume) consumeLineTo = lineTotal;
       }
       // ⑤.1 节奏：既不能比 wakeMinGapSec 更密，也不能在上一句还没说完时插嘴。
       //      "上一句说多久，就等多久"——上一句 6 秒，下一次最早在说完之后（+气口），
@@ -1138,6 +1196,8 @@ export function startLoop({
       const ok = await wake(text);
       if (ok) {
         lastKey = key;
+        // **叫醒成功之后才消费这句台词**（P2-6）：被上面的节奏门挡回时，下一拍还要它
+        if (consumeLineTo !== null) lastLineTotal = consumeLineTo;
         wakesSinceUser += 1;
         // 每次**成功**叫醒都留一行（含计数）：这是 #69 那条线的另一半证据 ——
         // 「续命」行前面必须能看到 1..N 次叫醒，不然"清零"清的是什么就无从判断。

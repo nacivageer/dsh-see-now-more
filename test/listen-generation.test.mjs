@@ -31,13 +31,15 @@ function fakeChild(pid) {
   return c;
 }
 
-function setup() {
+function setup({ deviceDelay = 0 } = {}) {
   const calls = [];
   const spawnChild = () => {
     const c = fakeChild(9000 + calls.length);
     calls.push(c);
-    // 下一拍报 device：start() 等这一行才算"在听"
-    setImmediate(() => c.stdout.emit('data', '{"event": "device", "mode": "device", "name": "测试设备"}\n'));
+    // 报 device：start() 等这一行才算"在听"。`deviceDelay` 模拟真实 python 开设备的几秒
+    const report = () => c.stdout.emit('data', '{"event": "device", "mode": "device", "name": "测试设备"}\n');
+    if (deviceDelay > 0) setTimeout(report, deviceDelay);
+    else setImmediate(report);
     return c;
   };
   const listener = createListener({
@@ -84,4 +86,17 @@ test('当前进程自己退出：仍然要正常收状态', async () => {
   calls[0].emit('exit', 0);
   assert.equal(listener.state().enabled, false);
   assert.match(listener.state().reason, /采集进程退出了/);
+});
+
+test('P2-6：等 device 期间被 stop，start 返回 false 且不许把自己写回"在听"', async () => {
+  const { listener } = setup({ deviceDelay: 40 });
+  const starting = listener.start();          // 不 await：applyAudioMode 就是这样起的
+  await new Promise((r) => setTimeout(r, 5));
+  listener.stop('切到只看');
+  assert.equal(listener.state().enabled, false);
+
+  const r = await starting;
+  assert.equal(r.ok, false, 'stop 之后 start 仍报 ok /「在听」');
+  assert.equal(listener.state().enabled, false, 'stop 之后尾段又把 enabled 置 true 了');
+  assert.notEqual(listener.state().reason, '在听');
 });

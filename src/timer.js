@@ -226,6 +226,14 @@ export async function wakeSession(ctx, { sessionId, text, steer = false, sourceK
       const sessions = serviceOf(ctx, 'sessions');
       if (sessions?.flush && agent.session) flushed = await sessions.flush(agent.session);
     } catch { flushed = false; }
+    /**
+     * **flush 失败不能当成叫醒成功**（P2-6）：`followup` 只进收件箱，`flush` 才把它
+     * 真正推进会话。`flushed:false` 以前没人读，唤醒实际丢了、`wakeWithRetry` 也不重试。
+     * `flushed === null`（宿主没有 flush）仍按成功 —— 那是老环境，不是失败。
+     */
+    if (flushed === false) {
+      return { ok: false, reason: 'flush-failed', via, flushed: false, messageId: msg.id };
+    }
     return { ok: true, via, flushed, messageId: msg.id };
   } catch (e) {
     return { ok: false, reason: String(e?.message ?? e).slice(0, 160) };
