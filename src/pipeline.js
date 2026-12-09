@@ -917,7 +917,21 @@ export function createPipeline(opts = {}) {
       if (prev && stripSimilar(prev, buf)) continue
       strips.push({ buffer: buf, w: bandW, h: rows, f })
     }
-    if (!strips.length) return null
+    /**
+     * **插话必须拿到一张**（P1-2）：`preset:"subtitle"` 看静止画面时，本批带子全和
+     * `lastBandStrip` 相似，去重会把唯一那一帧也吃掉，`flushNow(…, 'user')` 返回 null，
+     * runner 落成 `user-no-frame`，模型只能回"看不到屏幕"。
+     *
+     * 只有 `why === 'user'` 例外：用户都开口问了，哪怕画面没变也要把"此刻"给他。
+     * 用 `lastSeen`（最近解出来的那一帧）裁一条，去重不参与。
+     */
+    if (!strips.length) {
+      const f = why === 'user'
+        ? (lastSeen?.buf ? lastSeen : (picks.length ? picks[picks.length - 1].f : null))
+        : null
+      if (!f?.buf) return null
+      strips.push({ buffer: cropRect(f.buf, width, height, x0, top, bandW, rows), w: bandW, h: rows, f })
+    }
     lastBandStrip = strips[strips.length - 1].buffer
     const n = strips.length
     // 每格少 1px 由 composePacked 的 `seam` 吃掉，正好当分隔线 —— 这里不额外留间距。
@@ -1316,6 +1330,16 @@ export function createPipeline(opts = {}) {
       if (!frames.length) return null;
       const at = t ?? frames[frames.length - 1].t;
       const made = flush(at, why);
+      /**
+       * **交付过的帧要从判定队列里拿掉**（P1-3）。插话这条把 `lastSeen` 直接塞进 `frames`，
+       * 绕过了 `keep()`；但同一帧还在 `q` 里等下一次 `decide()` —— 下一拍它会再被 keep 一次，
+       * 于是同一帧进两张图（或者下一张出现更早的帧，时间线倒退）。
+       * 按"这一张交付到哪一帧"清：`t <= made.to` 的都算已经交出去了。
+       */
+      const deliveredTo = Number.isFinite(made?.to) ? made.to : null;
+      if (deliveredTo !== null) {
+        while (q.length && q[0].t <= deliveredTo + 1e-6) q.shift();
+      }
       sheets.length = 0;
       return made ?? null;
     },
@@ -1349,6 +1373,8 @@ export function createPipeline(opts = {}) {
     },
 
     get pending() { return sheets.length; },
+    /** 判定队列里还剩几帧（诊断用：`flushNow` 交付过的帧不该再留在这里，P1-3）。 */
+    get queuedForDecide() { return q.length; },
     get log() { return log; },
     get stats() { return stats; },
     get tiers() { return tiers; },

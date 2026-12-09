@@ -58,3 +58,18 @@ test('框坏掉（缺 sw/sh）：退回默认带，不抛', () => {
   assert.equal(s.w, 1276);
   assert.match(String(s.bandNote), /换算不出/);
 });
+
+test('P1-2：静止画面上插话（why:user）仍出一张，去重不吞掉', () => {
+  const p = createPipeline({ width: W, height: H, fps: 12, band: DEFAULT_BAND });
+  p.push({ t: 0, buf: frame() });
+  const first = p.flushNow(1, 'user');
+  assert.ok(first, '第一张要出');
+
+  // 内容完全一样 = 静止画面：带内去重会把这一条判成"和上一条相似"
+  p.push({ t: 2, buf: frame() });
+  const second = p.flushNow(3, 'user');
+  assert.ok(second, '静止画面插话返回 null（runner 会落成 user-no-frame）');
+  assert.equal(second.why, 'user');
+  assert.ok(second.frames.length >= 1);
+  assert.ok(second.w > 0 && second.h > 0);
+});
