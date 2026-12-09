@@ -2,6 +2,55 @@
 
 本文件从 `0.0.4` 起记录；更早的版本见 GitHub Releases。
 
+## [0.1.1-more.68] - 2026-12-09
+
+### Fixed — 屏幕读取总开关（P0）
+
+- `crop`（原生截块）、`bloodbar`（读数 / 取框）、`listen`（仅监听要抓屏留底）三个旁路入口
+  也受总开关约束：关掉时统一回 `disabled-by-user`，不 spawn 采集、不落盘。`bloodbar` 的
+  「取消框」不抓屏，仍放行。
+- 留底（`startLiftCapture`）自己再查一次总开关，不只靠入口。
+
+### Fixed — 采集与窗口进程（P0）
+
+- WGC 首帧超时定时器原来是个局部变量，`teardown` 清不掉；而 `teardown` 刻意保留 `pipeline`，
+  于是关窗挂断 / 收工 6 秒后它仍会改抓屏幕并让 `start()` 把挂断复位。现在句柄收进闭包、
+  `teardown` 里清，回调再加 `running` / `hungUp` 守卫。
+- `start()` 单飞：占位放在第一个 `await` 之前，同一 tick 两路调用只起一根管道，后到的那路回
+  `starting`，不再出孤儿采集。
+- `closeWindow` 杀之前先取进程命令行验 `window.py`；pid 被复用时**不杀、不删 pid 文件**，
+  `bin/see-window.mjs --close` 按结果给出口。命令行读不到按「不确定」处理，不赌。
+- `listen.py` 的 `exit` 回调认代际：旧进程晚到的退出不再把新进程的 `child` / `enabled` /
+  `timer` 一起打翻（以前会再起第三只）；`readListenPid` 的 6 小时年龄闸删掉 —— pid 复用已由
+  `killListenTree` 的映像名校验兜住。
+
+### Fixed — 数据与出图（P1）
+
+- 字幕框读写都剥 BOM：带 BOM 的 `see-now.json` 以前会被当成空对象，写回只剩 `text.region`，
+  `mode` / `session` / `restartBye` / `maxAutonomousWakes` 全丢。
+- 字幕带静止画面上的插话不再拿 `null`：`why:"user"` 时用 `lastSeen` 强制补一条，去重不参与，
+  模型不会再回「看不到屏幕」。
+- `flushNow` 同步清判定队列：插话已交付的帧不再进下一张图，时间线不倒流。
+- 低清留底索引：读失败不再用残缺条目整份覆盖（只有 `ENOENT` 当空），追加时合并磁盘现有条目；
+  `prune` 删文件成功才移出索引，删失败留在索引里下次再删。
+- 图编号按真实 `via` 判：`via:"mark"`（积分假切点）的格子不烧编号，cut / floor / user 仍编号。
+
+### Fixed — 静默失败（P2）
+
+- 宿主 TTS：`spawn` 成功且第一块 PCM 真的写进 stdin 之后才发 `spoken`；ffplay 不存在（ENOENT）
+  时只发 `skipped`，不再假报「念了」。
+- 屏幕文字流：`stop()` 引起的 recognition rejection 按取消处理，不再把 `retryAt` 推 60 秒 ——
+  收工后 1.5 秒内重开仍能起 OCR。
+- `text.fps` 越界警告里的默认值改成实际默认（1，不再写「默认 2」）。
+- 计划任务起窗等待对齐启动宽限（`WINDOW_START_GRACE_SEC`）；pid 文件刚写过且进程还活着时
+  不再起第二个计划任务，`--force` / 心跳过期重开先确认脚本与解释器可用才杀旧窗。
+- `listen`：等 device 期间被 `stop()` 时这一轮作废，不再把 `enabled=true` / timer 写回去。
+- 任务模式的 `missed.jsonl` 水位在换管线（出图序号回退）时归零，不再静默断记。
+- 主唤醒：新台词只在叫醒成功之后才消费；被节奏门挡回不再要等 15 分钟兜底。
+- `sessions.flush()` 返回 `false` 时不再当成功，`wakeWithRetry` 会重试；宿主没有 flush 的
+  老环境仍按成功。
+- 循环自动进仅监听时补起留底那一路，「黑听 → 抬眼」拿得到帧。
+
 ## [0.1.1-more.67] - 2026-12-09
 
 ### Added — DSH 内置声音（借宿主的语音朗读，**需要 DSH 0.2.3-alpha.3+**）
