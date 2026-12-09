@@ -5,7 +5,7 @@
  * （越界、泄漏、每次循环都 push）。没有测试守着，下次重构很容易顺手改成真问题，
  * 或者被人照着误报复述一遍又改回去。
  *
- * 对照表（报告 `docs/tasks/kimi-cross-audit-2026-12-09.md`「被否掉的高置信」）：
+ * 对照表（2026-12-09 交叉审计报告「被否掉的高置信」一节；报告只在本地留存）：
  *   capture.js window 分支 → windowCaptureArgs 用例 + 既有 window-source.test.mjs
  *   cuts.js 小宽度越界     → 本文件（真跑 gridRgb）
  *   cuts.js hsv 复用缓冲   → 本文件（pipeline 落盘前复制）
