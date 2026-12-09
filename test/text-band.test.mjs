@@ -91,6 +91,11 @@ test('normalizeTextConfig：默认值 / 写坏的值退回默认并记一条 war
   assert.equal(bad.config.fps, 1);
   assert.equal(bad.config.scale, 2);
   assert.equal(bad.warnings.length, 4);
+  // P2-3：警告里的默认值必须跟 TEXT_BAND_DEFAULTS.fps 一致（以前硬写「默认 2」）
+  const fpsWarn = bad.warnings.find((w) => w.includes('text.fps'));
+  assert.ok(fpsWarn, 'fps 越界要有一条警告');
+  assert.ok(fpsWarn.includes(`已用默认 ${TEXT_BAND_DEFAULTS.fps}`), fpsWarn);
+  assert.notEqual(TEXT_BAND_DEFAULTS.fps, 2, '默认值若真改成 2，这条用例要跟着复核');
 
   const ok = normalizeTextConfig({ band: [0.66, 1], fps: 2, scale: 3, lang: 'ja-JP', minChars: 3 });
   assert.deepEqual(ok.config.band, [0.66, 1, 0]);

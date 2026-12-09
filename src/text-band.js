@@ -295,7 +295,7 @@ export function normalizeTextConfig(raw) {
   if (raw.fps !== undefined) {
     const n = Number(raw.fps);
     if (isNum(n) && n >= 0.5 && n <= 5) out.fps = n;
-    else warnings.push(`text.fps 只能是 0.5–5（收到 ${JSON.stringify(raw.fps)}），已用默认 2`);
+    else warnings.push(`text.fps 只能是 0.5–5（收到 ${JSON.stringify(raw.fps)}），已用默认 ${TEXT_BAND_DEFAULTS.fps}`);
   }
 
   // 确认间隔**默认跟着采样率走**（900 / fps）：用户只该调「读字幕」一个档，
