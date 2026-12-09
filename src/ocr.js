@@ -167,6 +167,13 @@ export function startOcr({
   };
 
   /**
+   * stdin 的写失败是**异步** `'error'`（EPIPE / 目标已关），`recognize` 里的 try/catch
+   * 只挡得住同步抛；没有监听者时它会从 libuv 回调里逃出去。同仓 `host-tts.js` 的
+   * `stdin.once('error', …)` 防的是同一个坑。
+   */
+  child.stdin?.on?.('error', (e) => fail(e));
+
+  /**
    * 把一条等待项标成占位（**不删**：那一帧已经进了 sidecar，迟到的那行必须由它吃掉），
    * 并在占位数越过上限时判死。
    *

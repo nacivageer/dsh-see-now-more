@@ -419,7 +419,9 @@ export function readTuning({ env = process.env, readFile = readFileSync } = {}) 
   const warnings = [];
   let raw = {};
   try {
-    raw = JSON.parse(readFile(path, 'utf8')) ?? {};
+    // 带 BOM 的 see-now.json（记事本 / PowerShell 5.1 的默认产物）JSON.parse 会直接抛：
+    // 不剥掉的话整份配置按默认值走 —— 用户写的 `enabled:false` 静默失效。
+    raw = JSON.parse(readFile(path, 'utf8').replace(/^\uFEFF/, '')) ?? {};
     if (typeof raw !== 'object' || Array.isArray(raw)) {
       warnings.push('see-now.json 不是 JSON 对象，整份忽略');
       raw = {};

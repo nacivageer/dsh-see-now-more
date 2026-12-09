@@ -313,16 +313,24 @@ export function createHostTts({ getService, env = process.env, log = () => {}, s
       }
     })();
 
+    const stop = () => {
+      ac.abort();
+      try { child.kill(); } catch { /* 已经没了 */ }
+    };
+    /**
+     * **`job` 也要带上 `stop`**：`attach()` 的卸载分支只拿得到 `r.job`
+     * （`job?.stop?.()`），以前那里永远是 undefined —— 换声音档 / 卸载时
+     * 正在念的 ffplay 不会被掐，新旧两句会叠在一起。
+     */
+    job.stop = stop;
+
     return {
       job,
       spoken: () => spoken,
       failed: () => failed,
       // 写完 PCM（run）之后还要等播放器真的结束（closed）
       done: Promise.all([run, closed]).then(() => undefined),
-      stop: () => {
-        ac.abort();
-        try { child.kill(); } catch { /* 已经没了 */ }
-      },
+      stop,
     };
   }
 

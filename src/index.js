@@ -797,7 +797,8 @@ async function registerAll(ctx) {
     try {
       const path = tuningPath();
       let cfg = {};
-      try { cfg = JSON.parse(readFileSync(path, 'utf8')) ?? {}; } catch { cfg = {}; }
+      // 带 BOM 的配置：不剥就 parse 失败、当成空对象整份写回，用户其它键全丢
+      try { cfg = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) ?? {}; } catch { cfg = {}; }
       if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) cfg = {};
       if (cfg.mode === mode) return true;
       cfg.mode = mode;

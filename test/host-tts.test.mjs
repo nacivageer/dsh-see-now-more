@@ -224,6 +224,30 @@ test('attach：服务不可用直接抛，原因能读（不假装挂上）', as
   await assert.rejects(() => adapter.attach(makeApi().api), /没登录 DeepSeek 账号/);
 });
 
+test('卸载（detach）掐掉正在念的那一句：job 上真的挂着 stop', async () => {
+  const service = makeService();
+  const spawned = [];
+  // 播放器不自动结束：只有 kill 才算停 —— 这样 detach 有没有真掐掉一眼可见
+  const spawn = () => {
+    const stdin = new PassThrough();
+    const child = new EventEmitter();
+    child.stdin = stdin;
+    child.killed = false;
+    child.kill = () => { child.killed = true; };
+    setImmediate(() => child.emit('spawn'));
+    spawned.push(child);
+    return child;
+  };
+  const { api, events, due } = makeApi();
+  const adapter = createHostTts({ getService: () => service, spawn, env: {} });
+  const detach = await adapter.attach(api);
+  due('这句念到一半');
+  await waitFor(() => events.some((e) => e.state === 'spoken'));
+  detach();
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].killed, true, '以前 attach 只拿得到 r.job，job.stop 是 undefined');
+});
+
 test('render：直接写 PCM wav，不依赖 ffplay / ffmpeg', async () => {
   const dir = makeHome();
   const out = join(dir, 'bye.wav');

@@ -21,11 +21,10 @@ function fakeSidecar() {
   child.stdout.setEncoding = () => {};
   child.stderr = new EventEmitter();
   child.stderr.setEncoding = () => {};
-  child.stdin = {
-    frames: [],
-    write(buf) { this.frames.push(buf); return true; },
-    end() {},
-  };
+  child.stdin = new EventEmitter();
+  child.stdin.frames = [];
+  child.stdin.write = (buf) => { child.stdin.frames.push(buf); return true; };
+  child.stdin.end = () => {};
   child.kill = () => {};
   // 模拟 sidecar 回一行：严格一帧一行
   child.reply = (obj) => child.stdout.emit('data', `${JSON.stringify(obj)}\n`);
@@ -108,5 +107,19 @@ test('ocr：sidecar 卡住不回行，占位堆到上限就判死并杀进程', 
   const before = child.stdin.frames.length;
   await assert.rejects(o.recognize(FRAME), (e) => e.code === 'ocr-hung');
   assert.equal(child.stdin.frames.length, before, '判死之后不许再往 sidecar 写帧');
+  o.stop();
+});
+
+test('ocr：stdin 异步 error（EPIPE）不再从 libuv 回调里逃出去', async () => {
+  // 写 pipe 失败是异步 'error'，recognize 里的 try/catch 抓不到；没有监听者时
+  // 这种 error 会从事件回调里抛出去，打包后的宿主会整只挂掉。
+  const { o, child } = make();
+  const p = o.recognize(FRAME);
+  child.stdin.emit('error', new Error('EPIPE'));
+  await assert.rejects(p, /EPIPE/);
+  // 已经判死：后续请求直接拒绝，不再往坏掉的管道里写
+  const before = child.stdin.frames.length;
+  await assert.rejects(o.recognize(FRAME), /EPIPE/);
+  assert.equal(child.stdin.frames.length, before);
   o.stop();
 });

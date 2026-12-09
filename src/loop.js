@@ -823,14 +823,19 @@ export function startLoop({
     const dropped = merged.dropped
       ? `\n（只列最新的 ${merged.lines.length} 句，另有 ${merged.dropped} 句未列；`
         + `全文 ${transcriptRelPath(now).replace(/\\/g, '/')}）` : '';
+    const busy = targetBusy();
     const text = `[仅监听] ${clock} · ${when}听见 ${fresh.length} 句：\n`
       + `${merged.text}${dropped}\n`
       + (fresh.some((l) => l.spk) ? '（S1/S2 是按声纹聚出来的编号，不是名字）\n' : '')
       + '值得看就 `see_now({action:"watch"})` 看 2–3 张；不值得就什么都别做，我继续听。'
       + lastSaidHint()
-      + screenTextBlock(firstT0 - 2000, now)
+      /**
+       * 忙时不取屏幕文字：`textNote` 是**消费式**的（水位前进），取了又 park 成一句话、
+       * 它没进 park 文案，这段字就再也不会交付。留着让下一拍（或 watch/peek）来取。
+       */
+      + (busy ? '' : screenTextBlock(firstT0 - 2000, now))
       + bloodbarTail();
-    if (targetBusy()) {
+    if (busy) {
       parkAsNote(`[黑听·待领] ${clock} ${when}听见 ${fresh.length} 句：${merged.text}`);
       unansweredListenWakes = Math.max(0, unansweredListenWakes - 1);
       return;

@@ -141,7 +141,14 @@ export async function readBloodbarWindowOnce({
       onFrame: ({ buf: frame }) => { if (!buf) buf = Buffer.from(frame); },
       onStderr: (d) => {
         const line = String(d).trim();
-        if (line && !failure) failure = line.slice(-300);
+        /**
+         * **只认错误行**：sidecar 成功时也会往 stderr 写信息（`py/wgc_capture.py:180`
+         * 的 `window hwnd=… title=…`，之后还有 stats / done）。以前任何一行都记成
+         * `failure`，`.69` 给等待循环补 `!failure` 之后，「窗口找着了」反而在首帧
+         * 之前就退出 —— 按窗口读血（`read:true`）整条路失效。同仓 text-stream.js
+         * 的 stderr 消费也带 `/ERR|Traceback/` 过滤，这里照同一口径。
+         */
+        if (line && !failure && /^ERR\b|Traceback/.test(line)) failure = line.slice(-300);
       },
     });
   } catch (e) {

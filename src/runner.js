@@ -292,6 +292,12 @@ export function createRunner({
    * （后一根覆盖 `run`，前一根成孤儿）。占位必须在**第一个 await 之前**立起来（P0-3）。
    */
   let starting = false;
+  /**
+   * 启动代际：`teardown()` 每停一次 +1，`startBody` 跨过 `await pickEngine()` 之后
+   * 先核这个数（P0 同类：stop / 关窗可能就发生在探测那 0.3–2.5 秒里）。
+   * 不核的话，收工后被恢复的启动会照原样 spawn，用户说不看了，屏幕还在被采。
+   */
+  let startGen = 0;
   let run = null;
   let source = null;
   let startedAt = 0;
@@ -603,7 +609,12 @@ export function createRunner({
         try { textStream.setWholeFrame(false); } catch { /* 已经退了 */ }
         log('字幕框：那一路上采集退出了，读字幕暂时回到条带（下次开采集会重起）');
       }).catch(() => {
-        if (textRun === run) textRun = null;
+        if (textRun !== run) return;
+        textRun = null;
+        // 和上面 done 的 resolve 分支同一件事：不把 wholeFrame 复位，文字流会以为
+        // 「进来的帧本身就是字幕框」，把管线的整屏帧全丢掉，字幕从此静默不读。
+        try { textStream.setWholeFrame(false); } catch { /* 已经退了 */ }
+        log('字幕框：那一路上采集失败退出了，读字幕回到条带（下次开采集会重起）');
       });
       log(`字幕框：单独采一路 ${w}×${h}（原框 ${box.w}×${box.h}，${TEXT_CAPTURE_FPS} fps 供帧）`);
       return true;
@@ -755,6 +766,8 @@ export function createRunner({
    */
   function startBloodbarCapture() {
     if (!bloodbarOn) return { ok: false, reason: 'no-region' };
+    // 总开关关着时血条也不许起：它走的是 gdigrab 抓屏幕、再喂 OCR（同 startLiftCapture 的 P0-1）
+    if (!screenEnabled) return { ok: false, reason: 'disabled-by-user' };
     if (bloodbarRun) return { ok: true, reason: 'already' };
     bloodbarWanted = true;
     const region = bloodbar.region;
@@ -1164,6 +1177,7 @@ export function createRunner({
    * 否则「留耳 / 可抬头 / 隐身」三档刚进就哑了（2026-11-26 实机踩到）。
    */
   function teardown(why, { keepAudio = false } = {}) {
+    startGen += 1;
     if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
     // 首帧超时这条是「等 6 秒再决定」，收工/挂断之后它就没有决定权了 —— 必须清掉（P0-2）
     if (wgcWatch) { clearTimeout(wgcWatch); wgcWatch = null; }
@@ -1313,6 +1327,8 @@ export function createRunner({
     // 走到这里就是"明确要开始看"（watch 的自动重启已经在前面被硬闸挡住了）。
     hungUp = false;
     endedSource = null;
+    /** 这次启动对应哪一代：`teardown()` 一停就 +1，见 startGen 的注释。 */
+    const gen = startGen;
     /**
      * 开始看画面 = 留底那一路必须停。
      *
@@ -1374,6 +1390,8 @@ export function createRunner({
     let engine = src.engine ?? 'auto';
     if (src.kind === 'window') engine = 'wgc';
     else if (src.kind === 'screen' && engine === 'auto') engine = await pickEngine({ ffmpegPath });
+    // 探测期间被收工 / 关窗：这次启动作废，别把进程和状态再写回去
+    if (gen !== startGen) return { ok: false, reason: 'stopped', source: null };
     const size = SIZES[q] ?? SIZES[DEFAULT_QUALITY];
     /**
      * region 模式：`width/height` 是**单格**尺寸（长边 = 档位长边），不是画布。

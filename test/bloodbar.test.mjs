@@ -466,3 +466,25 @@ test('readBloodbarWindowOnce：sidecar 立刻失败时不等满 timeoutMs（交�
   // 修之前这里会等满 2000ms；给足调度余量，只要不是「等满」就算过
   assert.ok(ms < 800, `应该立刻返回，实际等了 ${ms}ms`);
 });
+
+test('readBloodbarWindowOnce：sidecar 的信息行（window hwnd=…）不算失败，帧照收', async () => {
+  // py/wgc_capture.py:180 在起会话前会往 stderr 打一行「window hwnd=… title=…」。
+  // `.69` 给等待循环补 `!failure` 之后，这一行会把「窗口找着了」也判成早退。
+  const w = 8;
+  const h = 4;
+  const buf = Buffer.alloc(w * h * 4, 0);   // 全黑：没有条带，但帧确实到了
+  let resolveDone;
+  const run = { stop() { resolveDone({}); }, done: new Promise((res) => { resolveDone = res; }) };
+  const r = await readBloodbarWindowOnce({
+    window: '云·鸣潮',
+    region: { x: 0, y: 0, w, h },
+    timeoutMs: 1000,
+    spawnFn: (opts) => {
+      opts.onStderr('window hwnd=123 title=云·鸣潮\n');
+      setTimeout(() => opts.onFrame({ buf }), 20);
+      return run;
+    },
+  });
+  assert.equal(r.ok, true, '信息行不该让等待循环在首帧前退出');
+  assert.equal(r.reading.ok, false, '全黑帧没有条带，这是读数口径的事，不是没抓到帧');
+});
