@@ -40,8 +40,8 @@ test('pid 文件：脏文件一律当没有（不抛）', () => {
   assert.equal(readListenPid(pidFile({ pid: 12.5, script: 'listen.py' })), null, '非整数不行');
   assert.equal(readListenPid(pidFile({ pid: 99, script: 'window.py' })), null,
     '只认 listen.py：别的脚本的 pid 文件不能拿来杀');
-  assert.equal(readListenPid(pidFile({ pid: 99, script: 'listen.py', at: Date.now() - 7 * 3600 * 1000 })), null,
-    '7 小时前的记录不可信（pid 可能已经被复用）');
+  assert.equal(readListenPid(pidFile({ pid: 99, script: 'listen.py', at: Date.now() - 7 * 3600 * 1000 })), 99,
+    '年龄闸已删（P0-5）：pid 复用由 killListenTree 的映像名校验兜，老记录也认');
 });
 
 // ---- Windows：先验身份，再杀树 ----

@@ -428,10 +428,10 @@ export function readListenPid(path) {
     const raw = JSON.parse(readFileSync(path, 'utf8'));
     const pid = Number(raw?.pid);
     if (!Number.isInteger(pid) || pid <= 0) return null;
-    // 只认自己写的：脚本名对不上、或者记录老得离谱，都当成脏文件
+    // 只认自己写的：脚本名对不上就当脏文件。
+    // **不再按记录年龄拦**（P0-5）：pid 复用由 `killListenTree` 的映像名校验兜住，
+    // 6 小时闸只会让"听了一整晚"的那种 pid 文件在下一轮 start 时被当成不存在。
     if (String(raw?.script ?? '') !== 'listen.py') return null;
-    const at = Number(raw?.at);
-    if (Number.isFinite(at) && at > 0 && Date.now() - at > 6 * 3600 * 1000) return null;
     return pid;
   } catch {
     return null;
@@ -1046,6 +1046,11 @@ export function createListener({
   listen = LISTEN_DEFAULTS,
   env = process.env, log = () => {}, pollMs = null,
   /**
+   * 测试注入口：起采集进程（默认 `node:child_process` 的 `spawn`）。
+   * 线上永远不传 —— 代际守卫要验「旧进程晚到的 exit」只能靠假子进程。
+   */
+  spawnChild = spawn,
+  /**
    * 测试注入口：给一个转写器就完全不碰 `resolveTranscriber` / Python / 设备。
    * 线上永远不传 —— `drain()` 是这条链里最容易出错的地方（覆盖、去重、失败不退），
    * 不能只靠"起个真设备听一遍"来验。
@@ -1087,6 +1092,14 @@ export function createListener({
     return termRules;
   };
   let child = null;
+  /**
+   * 采集进程的代际号。**每次 start 加一、stop 也加一**（P0-5）。
+   *
+   * 旧进程的 `exit` 回调可能晚到：那时 `child` 已经是新的一只，无守卫的回调会把
+   * `child = null` / `enabled = false` / `clearInterval(timer)` 全落到新进程头上 ——
+   * 新的一只在录音，插件却以为停了，下一拍又起第三只（实测：spawn 3 只、第二只孤儿）。
+   */
+  let generation = 0;
   let timer = null;
   let busy = false;
   let fails = 0;
@@ -1544,9 +1557,11 @@ export function createListener({
     }
 
     mkdirSync(audioDir, { recursive: true });
+    generation += 1;
+    const gen = generation;
     try {
       // 断句 / 快照 / 声源参数全部透传给 Python —— 它们是"什么时候切一段、从哪听"的唯一决定者
-      child = spawn(python, [script, ...buildListenArgs(cfg, { out: audioDir })], {
+      child = spawnChild(python, [script, ...buildListenArgs(cfg, { out: audioDir })], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         env: { ...env, DSH_VIDEO_CACHE_DIR: join(dshHome(env), 'see-now') },
@@ -1589,6 +1604,8 @@ export function createListener({
       }
     });
     child.on('exit', (code) => {
+      // 旧进程晚到的 exit：它已经不代表当前这一轮了，不许动 child / enabled / timer（P0-5）
+      if (gen !== generation) return;
       const wasEnabled = enabled;
       child = null;
       enabled = false;
@@ -1640,6 +1657,8 @@ export function createListener({
   }
 
   function stop(why = null) {
+    // 代际号 +1：从这一刻起，任何在飞（或刚被杀）的旧进程 exit 都不许再改状态（P0-5）
+    generation += 1;
     if (timer) { clearInterval(timer); timer = null; }
     /**
      * 两条都杀：**内存里的 pid** 和 **磁盘上的 pid 文件**。
