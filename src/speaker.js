@@ -96,6 +96,9 @@ export function createSpeakerTracker({
       if (pending && cosine(vec, pending) >= threshold) {
         pending = null;
         if (centroids.length >= maxSpeakers) {
+          // 满员后不再开号，**最像谁就归谁**（SPEAKER_MAX 的设计取舍：宁可偶尔串号，
+          // 也不要无限开号）。这里也**不更新**那个簇的质心——让新声音去污染已有簇，
+          // 只会把"最像的那个"越推越偏。
           return best >= 0 ? centroids[best].id : null;
         }
         const id = `S${centroids.length + 1}`;

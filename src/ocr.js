@@ -112,6 +112,8 @@ export function startOcr({
   lang = 'zh-Hans-CN', timeoutMs = OCR_TIMEOUT_MS, onStderr = null, onReady = null,
   /** `bars`（默认，血条数字，多极性）/ `text`（字幕条带，只跑一遍 plain、按行返回） */
   mode = 'bars',
+  /** 只给单测注入假 sidecar 用；生产走默认值。 */
+  spawnFn = spawn,
 } = {}) {
   const py = python ?? resolveOcrPython().python;
   if (!py) throw new Error(resolveOcrPython().reason ?? '没有可用的 Python（OCR 需要 winrt）');
@@ -120,13 +122,21 @@ export function startOcr({
   const H = Number(h);
   if (!(W > 0) || !(H > 0)) throw new Error(`OCR 帧尺寸不对：${w}x${h}`);
 
-  const child = spawn(py, [
+  const child = spawnFn(py, [
     sc, '--w', String(W), '--h', String(H),
     '--scale', String(scale), '--canvas-h', String(canvasH), '--lang', String(lang),
     // 只在要文本模式时补一个参数：血条那条链的 argv 一个字节都不变
     ...(mode === 'text' ? ['--mode', 'text'] : []),
   ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
 
+  /**
+   * 已写进 sidecar、还没等到应答的请求，**严格 FIFO**。
+   *
+   * sidecar 是一帧一帧读、一行一行回的（`py/ocr_sidecar.py:223-241`），所以配对
+   * 只能按顺序来。超时 / 丢帧的请求**不能从队列里删掉**：那一帧已经进了 sidecar，
+   * 它稍后照样回一行；删掉这一项，这一行就会被下一个请求认领，之后每个响应都晚一代
+   * （Kimi 交叉审计第 1 条）。正确做法是留一个 `abandoned` 占位，让迟到的那行由它吃掉。
+   */
   const pending = [];
   let bufText = '';
   let dead = null;         // 一旦非空：不再写帧，所有等待都 reject
@@ -137,8 +147,8 @@ export function startOcr({
     if (!dead) dead = err;
     while (pending.length) {
       const p = pending.shift();
-      clearTimeout(p.timer);
-      p.reject(dead);
+      if (p.timer) clearTimeout(p.timer);
+      if (!p.abandoned) p.reject(dead);
     }
   };
 
@@ -153,7 +163,9 @@ export function startOcr({
       if (!line) continue;
       const p = pending.shift();
       if (!p) continue;
-      clearTimeout(p.timer);
+      if (p.timer) clearTimeout(p.timer);
+      // 已经超时 / 被丢弃的请求留下的占位：这行是它迟到的应答，吞掉，别配给下一个
+      if (p.abandoned) continue;
       let out = null;
       try { out = JSON.parse(line); } catch { out = { error: 'bad-json' }; }
       if (out && out.error) p.reject(new Error(String(out.error)));
@@ -188,22 +200,38 @@ export function startOcr({
     if (!frame || frame.length < W * H * 4) {
       return Promise.reject(new Error(`OCR 帧太小：${frame?.length ?? 0} < ${W * H * 4}`));
     }
-    if (pending.length > 2) {
-      const dropped = pending.pop();
+    // 丢**最旧**的那条活请求（队列里可能还躺着超时的占位，跳过它们）。
+    // 丢弃同样只标 abandoned、不删：那一帧已经进了 sidecar，晚些还会回一行，
+    // 删掉这一项就会让后面的响应全部错位一帧。
+    const live = pending.filter((p) => !p.abandoned);
+    if (live.length > 2) {
+      const dropped = live[0];
       clearTimeout(dropped.timer);
-      dropped.reject(new Error('ocr-busy'));
+      dropped.timer = null;
+      dropped.abandoned = true;
+      const rejectDropped = dropped.reject;
+      dropped.resolve = null;
+      dropped.reject = null;
+      rejectDropped?.(new Error('ocr-busy'));
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        const i = pending.findIndex((p) => p.timer === timer);
-        if (i >= 0) pending.splice(i, 1);
+        const p = pending.find((q) => q.timer === timer);
+        if (p) {
+          // 不删：这一帧已经在 sidecar 里，迟到的那行必须由这个占位吃掉
+          p.timer = null;
+          p.abandoned = true;
+          p.resolve = null;
+          p.reject = null;
+        }
         reject(new Error('ocr-timeout'));
       }, timeoutMs);
-      pending.push({ resolve, reject, timer });
+      pending.push({ resolve, reject, timer, abandoned: false });
       frames += 1;
       try {
         child.stdin.write(frame);
       } catch (e) {
+        // 写都没写进去：sidecar 不会回这一帧，直接从队列里拿掉
         const i = pending.findIndex((p) => p.timer === timer);
         if (i >= 0) pending.splice(i, 1);
         clearTimeout(timer);

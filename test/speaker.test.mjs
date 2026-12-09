@@ -55,7 +55,9 @@ test('超过上限后归给最像的那个，不无限开号', () => {
   const t = createSpeakerTracker({ maxSpeakers: 2 });
   t.assign(vec(1));
   t.assign(vec(2)); t.assign(vec(2));
-  t.assign(vec(3)); t.assign(vec(3));
+  t.assign(vec(3));                 // 第 3 个声音第一次：只挂候选
+  const third = t.assign(vec(3));   // 第二次：满员了，只能归到已有号
+  assert.ok(third === 'S1' || third === 'S2', `满员后应归到已有号，实际 ${third}`);
   assert.equal(t.size(), 2);
 });
 

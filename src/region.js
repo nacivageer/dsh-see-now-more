@@ -49,6 +49,20 @@ export function saveRegion(region, env = process.env) {
   return path;
 }
 
+/**
+ * 把框选结果落盘。**异常必须在这里吞掉**：调用点在 `child.on('exit')` 回调里，
+ * 从 EventEmitter 回调逃出去的异常没人接，宿主进程直接挂（Kimi 交叉审计第 2 条）——
+ * 磁盘满、目录只读、`saveBloodbar` 写配置失败都会走到这里。
+ */
+export function savePickedRegion(region, save = saveRegion, env = process.env) {
+  try {
+    save(region, env);
+    return { ok: true, region };
+  } catch (e) {
+    return { ok: false, reason: 'save-failed', detail: String(e?.message ?? e).slice(0, 400) };
+  }
+}
+
 export function clearRegion(env = process.env) {
   try { unlinkSync(regionFile(env)); return true; } catch { return false; }
 }
@@ -189,8 +203,7 @@ function runPicker(python, script, timeoutMs, env, save = saveRegion, hint = nul
         finish({ result: { ok: false, reason: 'failed', detail: '框到主屏外面了（负坐标），请在主屏里框' } });
         return;
       }
-      save(region, env);
-      finish({ result: { ok: true, region } });
+      finish({ result: savePickedRegion(region, save, env) });
     });
   });
 }

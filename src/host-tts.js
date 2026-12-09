@@ -283,6 +283,11 @@ export function createHostTts({ getService, env = process.env, log = () => {}, s
             }
             if (!spoken) {
               // **第一块 PCM 真的写进去了**才报 `spoken`：展示层按它把字摆出来
+              //
+              // 已知残留（Kimi 交叉审计第 3 条，低）：播放器起来之后**中途**死掉时，
+              // 这一块 PCM 可能没真的出声，而 spoken 已经置真。ffplay / SDL 没有
+              // "真的响了"的回执，把标记往后挪到任何可观测点（drain、close、退出码）
+              // 都只是把窗口换个位置；这里只保证"不是没起来 / 没写进去"，不冒充"听到了"。
               spoken = true;
               try { api.emitSpoken({ text: ev.text, at: ev.at }); } catch { /* 上报失败不影响念 */ }
             }

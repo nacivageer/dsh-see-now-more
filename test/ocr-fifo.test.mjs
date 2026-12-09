@@ -1,0 +1,92 @@
+/**
+ * ocr-fifo.test.mjs — sidecar 应答配对的单测（Kimi 交叉审计第 1 条）。
+ *
+ * 这里不跑真 Python：`spawnFn` 注入一个假 sidecar，只验 Node 侧队列——
+ * 「超时 / 丢帧之后，迟到的那一行有没有被吃掉，后面的结果会不会整体错位一帧」。
+ * 真 sidecar 的端到端链在 `ocr.test.mjs`，那组依赖 winrt。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+
+import { startOcr } from '../src/ocr.js';
+
+const W = 2;
+const H = 2;
+const FRAME = Buffer.alloc(W * H * 4, 1);
+
+function fakeSidecar() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stdout.setEncoding = () => {};
+  child.stderr = new EventEmitter();
+  child.stderr.setEncoding = () => {};
+  child.stdin = {
+    frames: [],
+    write(buf) { this.frames.push(buf); return true; },
+    end() {},
+  };
+  child.kill = () => {};
+  // 模拟 sidecar 回一行：严格一帧一行
+  child.reply = (obj) => child.stdout.emit('data', `${JSON.stringify(obj)}\n`);
+  return child;
+}
+
+function make({ timeoutMs = 5000 } = {}) {
+  const child = fakeSidecar();
+  const o = startOcr({ w: W, h: H, python: 'fake-python', timeoutMs, spawnFn: () => child });
+  return { o, child };
+}
+
+test('ocr：一帧超时后，迟到的那行被占位吞掉，下一帧仍配给自己', async () => {
+  const { o, child } = make({ timeoutMs: 25 });
+
+  const p1 = o.recognize(FRAME);
+  await assert.rejects(p1, /ocr-timeout/);
+
+  const p2 = o.recognize(FRAME);
+  assert.equal(child.stdin.frames.length, 2, '两帧都应该写给 sidecar');
+
+  // 第 1 行是 p1 迟到的应答：不能落到 p2 头上
+  child.reply({ text: 'frame-1', cur: 1, max: 2, ms: 1 });
+  await new Promise((r) => setTimeout(r, 5));
+  child.reply({ text: 'frame-2', cur: 2, max: 3, ms: 1 });
+
+  const out = await p2;
+  assert.equal(out.text, 'frame-2', 'p2 拿到了上一帧的结果 = 审计里的错位一帧');
+  o.stop();
+});
+
+test('ocr：连续两帧超时，第三帧仍拿回自己的结果', async () => {
+  const { o, child } = make({ timeoutMs: 20 });
+
+  await assert.rejects(o.recognize(FRAME), /ocr-timeout/);
+  await assert.rejects(o.recognize(FRAME), /ocr-timeout/);
+
+  const p3 = o.recognize(FRAME);
+  child.reply({ text: 'late-1' });
+  child.reply({ text: 'late-2' });
+  child.reply({ text: 'frame-3' });
+
+  const out = await p3;
+  assert.equal(out.text, 'frame-3');
+  o.stop();
+});
+
+test('ocr：超过三帧在飞时丢最旧的活请求，后面的响应仍按帧对齐', async () => {
+  const { o, child } = make();
+
+  const p1 = o.recognize(FRAME);
+  const p2 = o.recognize(FRAME);
+  const p3 = o.recognize(FRAME);
+  const p4 = o.recognize(FRAME);
+
+  // 第 4 帧进来时队列里已有 3 条活请求：丢最旧的 p1（不是最新的 p3）
+  await assert.rejects(p1, /ocr-busy/);
+  assert.equal(child.stdin.frames.length, 4, '被丢弃的帧也已经写给 sidecar 了');
+
+  for (let i = 1; i <= 4; i += 1) child.reply({ text: `frame-${i}` });
+  const outs = await Promise.all([p2, p3, p4]);
+  assert.deepEqual(outs.map((x) => x.text), ['frame-2', 'frame-3', 'frame-4']);
+  o.stop();
+});

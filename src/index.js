@@ -2815,6 +2815,7 @@ async function registerAll(ctx) {
             'no-python': `找不到能跑取框窗的 python（要带 tkinter）：${r.detail ?? ''}`,
             'no-script': `取框脚本不见了：${r.detail ?? ''}`,
             failed: `取框失败：${r.detail ?? ''}`,
+            'save-failed': `框选成功，但保存失败：${r.detail ?? ''}（磁盘满 / 目录只读？）`,
           }[r.reason] ?? `取框没成（${r.reason}）。`;
           return { text: why, meta: { ok: false, reason: r.reason, detail: r.detail ?? null } };
         }
@@ -3058,6 +3059,7 @@ async function registerAll(ctx) {
             'no-python': `找不到能跑取框窗的 python（要带 tkinter）：${r.detail ?? ''}`,
             'no-script': `取框脚本不见了：${r.detail ?? ''}`,
             failed: `取框失败：${r.detail ?? ''}`,
+            'save-failed': `框选成功，但保存失败：${r.detail ?? ''}（磁盘满 / 目录只读？）`,
           }[r.reason] ?? `取框没成（${r.reason}）。`;
           return { text: why, meta: { ok: false, reason: r.reason, detail: r.detail ?? null } };
         }

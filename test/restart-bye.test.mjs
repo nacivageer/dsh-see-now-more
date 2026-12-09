@@ -183,6 +183,21 @@ test('渲染抛错：不写 meta，下一次（换指纹后）还会再试', asy
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('rename 失败（目标被占）：不写 meta、不留 tmp（Kimi 误报项的回归）', async () => {
+  const dir = makeHome();
+  const { file } = makeAdapter(dir);
+  baseConfig(dir, { adapter: file });
+  const out = restartByePath(envFor(dir));
+  mkdirSync(out, { recursive: true });   // 占住目标路径，renameSync(tmp, out) 必失败
+  try {
+    const r = await ensureRestartBye({ env: envFor(dir) });
+    assert.equal(r.ok, false);
+    // rename 失败说明这次缓存没换成：meta 不能指向一个不存在的 wav
+    assert.equal(existsSync(join(dir, 'see-now', 'restart-bye.json')), false, 'rename 失败后仍写了 meta');
+    assert.equal(existsSync(`${out}.tmp`), false, 'tmp 没清掉');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('并发调用只渲染一次', async () => {
   const dir = makeHome();
   const { file, count } = makeAdapter(dir);
