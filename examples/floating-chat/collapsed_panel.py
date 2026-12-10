@@ -503,6 +503,14 @@ class CollapsedPanel(core.CollapsedStrip):
             # 置顶开着：留在 topmost 带，不抢前台。
             self._apply_activation_style()
             return MA_NOACTIVATE if self._tk_topmost() else MA_ACTIVATE
+        if msg == 0x0006:          # WM_ACTIVATE
+            # 保持置顶关着时，点透明像素会把这扇玻璃**激活**（见上面 MA_ACTIVATE）；
+            # 激活本身把窗口抬到最前，玻璃就压在 Tk 正文上（半透明 → 字看着暗了
+            # 一下），要等 120ms 的 z 序自查才缩回去。用户看到的就是「点一下气泡，
+            # 文字暗一下又亮」（2026-12-11 实报）。激活后当场压回 Tk 后面，不等定时器。
+            if wparam & 0xFFFF:
+                self._pin_behind()
+            return 0
         if msg == core.WM_LBUTTONDOWN:
             # 点在垫板上 = 点在这对窗上：先把它俩一起抬到普通窗口最前，
             # 再决定是拖动还是 ▾/✕。置顶关着时垫板刚被这一下点活，
@@ -534,6 +542,14 @@ class CollapsedPanel(core.CollapsedStrip):
             return 0
         if msg == 0x0202:          # WM_LBUTTONUP
             self._end_drag()
+            return 0
+        if msg == 0x0203:          # WM_LBUTTONDBLCLK
+            # 双击会透过 Tk 的 KEY 像素落到这块玻璃上。基类把双击当成旧折叠条的
+            # 「展开」：发一条 "expand" 再把垫板藏起来。可这条 "expand" 进的是
+            # **垫板的**事件队列，主循环只认 panel_*，没人接它 —— 结果是玻璃整个
+            # 消失、Tk 还停在收起态，气泡正文直接浮在桌面上（2026-12-11 实报：
+            # 双击新消息气泡，底色没了）。垫板不是界面，双击什么都不做；
+            # 旧折叠条那条「双击=展开」的路在 `_poll_strip_events` 里，不受影响。
             return 0
         if msg == 0x0200:          # WM_MOUSEMOVE
             if self._drag and TRACE:

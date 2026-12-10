@@ -3655,6 +3655,10 @@ class LiveGlass:
             self._btn_hits = []
             self._img_hits = []
             self._history_rect = None
+            # `_jump_rect` 一并清：「回到最新」只在展开态画，但 `_press` 先判命中再判
+            # 状态 —— 留着它，收起态里点在预览气泡的那块地方就会去调 `_jump_to_latest`
+            # （2026-12-10 实报：底栏被画进气泡正文的来源之一）
+            self._jump_rect = None
             self._collapse_rect = None
             # 先换成折叠尺寸的几何，再按它裁上一帧，否则圆角遮罩还是整窗高度
             self._set_geometry(Geometry.for_size(self._geo.width, collapsed_height()))
@@ -6269,6 +6273,10 @@ class LiveGlass:
         """滚动专用：只重建气泡/文字图元，不碰几何、底图和输入框。"""
         if not self.FEED_LIST or not hasattr(self, "canvas"):
             return
+        # 收起态画布上只有折叠条 +「新消息」气泡：投递回执（`_poll_chat`）和滚轮都会
+        # 走到这儿，照画就会把消息气泡和滚动条铺到预览气泡上。
+        if getattr(self, "_collapsed", False) or getattr(self, "_hidden", False):
+            return
         self.canvas.delete("bubbles")
         self._paint_bubbles(self._geo.width)
         # 重新画的气泡在图元顺序上晚于输入栏，图片会盖住它；把 chrome 提回最上
@@ -6652,6 +6660,10 @@ class LiveGlass:
         return "break"
 
     def _scroll_by(self, delta: int) -> None:
+        # 收起态没有列表：滚轮要么滚「新消息」气泡（`_wheel` 里先走那条），要么不动。
+        # 落到这儿就会去重画底栏（`_follow_bottom` 那一段），把底栏画进气泡正文。
+        if getattr(self, "_collapsed", False) or getattr(self, "_hidden", False):
+            return
         if self._scroll_max <= 0:
             return
         # 单次重绘已经是毫秒级（整行文字 + 只重建气泡层），不再节流：
@@ -6967,6 +6979,16 @@ class LiveGlass:
             c.delete("jumpbtn")
         except Exception:
             pass
+        # 收起态没有底栏。`_scroll_by` / `_refresh_history_btn` 这些晚到的调用仍可能
+        # 走到这儿 —— 那时 h 已经被「新消息」气泡撑高，底栏就画进气泡正文里：
+        # 2026-12-10 实报，那颗「收藏」胶囊压在两行字上，旁边还浮着「N 个历史会话」。
+        # 删完自己那几样就回，同时把命中矩形清掉（不能留着让下一次点击又触发）。
+        self._history_rect = None
+        self._jump_rect = None
+        if getattr(self, "_collapsed", False) or getattr(self, "_hidden", False):
+            self._hist_hint_end = 0
+            self._price_chip_x0 = None
+            return
         # 主对话区和这一栏之间的白色分割线：落在主体玻璃与底块之间的透明缝里
         # （主体到 h-142，底块从 h-130 起），和标题栏下面那条一样只做内缩的一段
         try:
@@ -7102,6 +7124,11 @@ class LiveGlass:
 
     def _jump_to_latest(self) -> None:
         """滚回底部，并把「回到最新」收掉。"""
+        # 收起态的 `_jump_rect` 可能是展开态留下的（`_press` 先命中它再判状态）：
+        # 那时列表不可见，什么都不能画，只把标记收掉。
+        if getattr(self, "_collapsed", False) or getattr(self, "_hidden", False):
+            self._new_below = False
+            return
         self._new_below = False
         self._follow_bottom = True
         if getattr(self, "_scroll_max", 0) > 0:
