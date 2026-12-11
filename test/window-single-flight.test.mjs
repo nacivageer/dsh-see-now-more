@@ -84,6 +84,24 @@ test('并发两次只真的起一个进程（这台机器没有可用 python 就
   }
 }));
 
+/**
+ * 等探针脚本真的把 pid 写进日志。
+ *
+ * 进程活着（`openWindow` 回 ok）不等于它的 Python 已经跑起来：全量套件并行时冷启动
+ * 能过秒，之前拿固定 900ms 去读，读到 0 行就把单飞判失败了。这里等到第一行出现，
+ * 再等半拍看有没有第二条（真双开的话两条会在几百毫秒内都写出来）。
+ */
+async function waitForSpawnLog(file, deadlineMs = 15_000) {
+  const until = Date.now() + deadlineMs;
+  while (Date.now() < until) {
+    if (existsSync(file) && readFileSync(file, 'utf8').trim() !== '') {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 async function runSingleFlight(home) {
   const dir = join(home, 'probe');
   rmSync(dir, { recursive: true, force: true });
@@ -102,7 +120,8 @@ async function runSingleFlight(home) {
   process.env.PROBE_LOG = spawnLog;
   let pid = 0;
   try {
-    // settleMs 比进程存活判定短，两路都在"等它别退出"的同一拍里。
+    // settleMs 只管「启动后立刻退出」那一步的判定；探针什么时候把 pid 写出来另等
+    // （`waitForSpawnLog`）—— 全量并行时 Python 冷启动能过秒，拿固定毫秒赌它会误红。
     const [ra, rb] = await Promise.all([
       openWindow({ script, settleMs: 900, log: () => {} }),
       openWindow({ script, settleMs: 900, log: () => {} }),
@@ -111,6 +130,7 @@ async function runSingleFlight(home) {
     assert.equal(rb.ok, true);
     assert.equal(ra.python, rb.python);
 
+    await waitForSpawnLog(spawnLog);
     const lines = existsSync(spawnLog)
       ? readFileSync(spawnLog, 'utf8').split('\n').filter(Boolean)
       : [];
