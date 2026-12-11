@@ -3294,7 +3294,9 @@ async function registerAll(ctx) {
             + `\n${textStatusLine(s.text)}`
             // 声音单独一行：听不到声音时第一个要看的就是这里
             + `\n声音：${voiceLine}`
-            + `\n朗读范围：${SPEAK_NAME[tuning.speakScope ?? 'off'] ?? tuning.speakScope}`
+            // 朗读范围是热读的（设置卡点完立即生效），别拿 apply 时的快照 —— 那会让改完
+            // 不重启的档位在 status 里显示旧值（2026-12-12 实测：文件是 reaction，行里还是 notify）。
+            + `\n朗读范围：${SPEAK_NAME[speakScopeNow()] ?? speakScopeNow()}`
             // 重启告别：宿主活着时预渲染、窗在杀完旧进程后播（见 restart-bye.js）
             + `\n重启播报：${restartByeLine()}`
             // 听声音（视频里的台词）：**"它不知道台词"时第一个要看的就是这一行**

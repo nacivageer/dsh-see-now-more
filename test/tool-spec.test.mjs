@@ -109,3 +109,17 @@ test('`say` 跟朗读范围：描述与实现都不许写回「一律听得见�
   assert.match(INDEX, /speakFixedLine\(sayScope === 'notify' \? notifyLine\(\) : said, 'say'\)/,
     'say 的朗读要传原文 said：传 saidShown 会让重读/换气/拖音标记进不了适配器');
 });
+
+/**
+ * 2026-12-12：`status` 的「朗读范围」要热读。
+ *
+ * 设置卡改完立即生效（`speakScopeNow()` 每句现读），但 status 原来用的是 apply 时的
+ * `tuning.speakScope` 快照 —— 文件已经变了、行里还是旧值，测 TTS 时会被这行带偏
+ * （实测：文件写 reaction，status 仍显示「固定句提示」）。
+ */
+test('status 的「朗读范围」是热读，不拿 apply 时的快照', () => {
+  assert.match(INDEX, /朗读范围：\$\{SPEAK_NAME\[speakScopeNow\(\)\]/,
+    'status 里的朗读范围要用 speakScopeNow()（设置卡写盘后立即可见）');
+  assert.ok(!/朗读范围：\$\{SPEAK_NAME\[tuning\.speakScope/.test(INDEX),
+    'status 又回退到 tuning.speakScope 快照了');
+});
