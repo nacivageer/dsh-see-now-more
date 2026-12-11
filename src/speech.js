@@ -46,6 +46,11 @@ export function stripForSpeech(text) {
   t = t.replace(/^\s{0,3}#{1,6}\s*/gm, '');
   t = t.replace(/^\s{0,3}[-*+]\s+/gm, '');
   t = t.replace(/^\s{0,3}>\s?/gm, '');
+  // **表格整行丢掉**（2026-12-12 实报）：`| 入口 | speakAssistantReply |` 会被念成
+  // 「入口 speakAssistantReply」—— 单元格拼起来没有句子结构，听见只是噪音。
+  // 光把 `|` 换成空格不够，那只是把竖线变没了、字还全在。只剩表格的回复会变成空串，
+  // 调用方据此不出声（比念一串词好）。
+  t = t.replace(/^\s*\|.*\|\s*$/gm, '');
   t = t.replace(/\|/g, ' ');
   t = t.replace(/\n{3,}/g, '\n\n');
   return t.trim();

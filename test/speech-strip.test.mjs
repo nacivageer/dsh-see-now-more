@@ -27,6 +27,14 @@ test('stripForSpeech 链接只留文字、列表去前缀', () => {
   assert.equal(stripForSpeech('- [文档](https://x.y)'), '文档');
 });
 
+test('stripForSpeech 不念表格：整行丢掉，旁边的正文保留', () => {
+  const src = '前一句\n\n| 项 | 值 |\n|---|---|\n| 入口 | speakAssistantReply |\n\n后一句';
+  const out = stripForSpeech(src);
+  assert.ok(!out.includes('speakAssistantReply'), out);
+  assert.ok(!out.includes('|'), out);
+  assert.ok(out.includes('前一句') && out.includes('后一句'), out);
+});
+
 test('stripForSpeech 空输入安全', () => {
   assert.equal(stripForSpeech(''), '');
   assert.equal(stripForSpeech(null), '');
