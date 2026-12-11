@@ -104,4 +104,8 @@ test('`say` 跟朗读范围：描述与实现都不许写回「一律听得见�
     'notify 档没把 say 换成固定句（NOTIFY_VARIANTS 本来就是「我发了消息，你看一眼」）');
   assert.match(INDEX, /appendSpoken\('assistant', saidShown \?\? said, \{ speak: false \}\)/,
     'say 的写盘不该带发声：出声已经交给 speakFixedLine 按档位处理');
+  // 2026-12-12：朗读必须拿原文。`saidShown` 是剥过标记的（气泡用），拿它去合成会把
+  // 【…】/〔…〕 的重读、‖ 换气、~ 拖音一起丢掉 —— 适配器只能靠原文认出这些。
+  assert.match(INDEX, /speakFixedLine\(sayScope === 'notify' \? notifyLine\(\) : said, 'say'\)/,
+    'say 的朗读要传原文 said：传 saidShown 会让重读/换气/拖音标记进不了适配器');
 });

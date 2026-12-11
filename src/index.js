@@ -2227,10 +2227,15 @@ async function registerAll(ctx) {
          * - `reaction` / `full`：念正文（say 本来就是模型主动说的短句）。
          *
          * 气泡永远写正文，只是出声内容按档位换。
+         *
+         * **朗读传原文 `said`，不是气泡用的 `saidShown`**（2026-12-12 修）：气泡剥掉标记是
+         * 为了不显示噪音，但适配器要靠 `【…】` / `〔…〕` 才知道重读哪几个字、`‖` / `~` 是
+         * 换气与拖音 —— 拿剥过的文本去合成，这些表演标记全丢。`saidShown` 是 2026-12-06
+         * 那次「say 跟范围」写进来的，和 2026-11-20 「气泡剥、朗读用原文」的口径相反。
          */
         const sayScope = speakScopeNow();
         if (sayScope !== 'off') {
-          void speakFixedLine(sayScope === 'notify' ? notifyLine() : (saidShown ?? said), 'say');
+          void speakFixedLine(sayScope === 'notify' ? notifyLine() : said, 'say');
         }
         try { appendSpoken('assistant', saidShown ?? said, { speak: false }); } catch { /* 写不进不影响看屏幕 */ }
         clearInterjected();
