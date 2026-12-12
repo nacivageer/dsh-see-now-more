@@ -2,6 +2,10 @@
 
 动手前先读 `docs/决策记录.md`：做什么、不做什么、发版六步都在那里。
 
+**DSH 升级之后**（安装目录时间变了 / 用户说升级了）：先读 `docs/升级复验.md`，跑
+`node scripts/check-upgrade.mjs`，再按清单补手工项；结论写进 `docs/决策记录.md`，
+README / INSTALL 的版本边界跟着更。没验的项写「未验」，不许用「整套」盖过去。
+
 发版（打 tag / Release）前先核文档：这一版改到的行为 / 参数 / 数字有没有落进 `README.md`、
 `src/tool-spec.js`（模型看到的 schema）和 `docs/固定句.md`（公共固定句模板，
 `test/canned-lines.test.mjs` 守文案漂移）；**这一版没有对应改动也要核一遍再往下**（发版六步的第 1 步）。
