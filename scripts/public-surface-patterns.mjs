@@ -27,6 +27,7 @@ export const PUBLIC_DOCS = [
   'docs/实测.md',
   'docs/决策记录.md',
   'docs/固定句.md',
+  'docs/升级复验.md',
 ];
 
 /** 按设计包含这些词的检查器自身，扫描时跳过。 */

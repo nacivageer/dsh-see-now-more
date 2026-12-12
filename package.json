@@ -62,6 +62,7 @@
     "selftest:ui": "python scripts/selftest-ui.py",
     "install-dev": "node scripts/install-dev.mjs",
     "check": "node scripts/install-dev.mjs --check",
+    "check:upgrade": "node scripts/check-upgrade.mjs",
     "probe:lift": "node scripts/lift-buffer-probe.mjs",
     "sync:window": "node scripts/sync-window.mjs",
     "check:window": "node scripts/sync-window.mjs --check",
