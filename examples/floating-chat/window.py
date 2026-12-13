@@ -462,23 +462,6 @@ def keep_on_top_enabled(cfg) -> bool:
     return val if isinstance(val, bool) else True
 
 
-def topmost_reassert_allowed(*, want: bool, composing: bool = False, hidden: bool = False,
-                             collapsed: bool = False, viewer: bool = False, menu=False,
-                             settings=False, dialog: bool = False) -> bool:
-    """这一拍要不要把主窗硬顶回 topmost 带（判据，不起 Tk 也能测）。
-
-    **组字期间不顶**（2026-12-13 实报）：输入法候选窗也是 topmost 窗口，同一个 topmost 带里
-    谁最后 `SetWindowPos` 谁在上面 —— 每 800ms 顶一次，会把刚弹出来的候选框压回去，
-    表现为「保持置顶时中文候选框被吃掉一截」；关掉置顶就正常，正是这条的顺序效应。
-
-    其余守卫沿用原有那串（藏起来 / 折叠 / 看图窗 / 右键菜单 / 设置卡 / 确认对话框）：
-    它们开着时主窗不许抢 z 序，否则会把它们压到下面（2026-11-06、2026-11-19 两次实报）。
-    """
-    if not want or composing:
-        return False
-    return not (hidden or collapsed or viewer or menu or settings or dialog)
-
-
 def price_chip_enabled() -> bool:
     """底栏价格标签是否显示。
 
@@ -1559,15 +1542,11 @@ class LiveGlass:
                         self._settings["win"].lift()
                     except Exception:
                         pass
-                if topmost_reassert_allowed(
-                        want=True,
-                        composing=self._ime_composing(),
-                        hidden=bool(self._hidden),
-                        collapsed=bool(self._collapsed),
-                        viewer=bool(self._viewer_alive()),
-                        menu=getattr(self, "_img_menu", None),
-                        settings=getattr(self, "_settings", None),
-                        dialog=bool(self._dialog_alive())):
+                if (not self._hidden and not self._collapsed
+                        and not self._viewer_alive()
+                        and not getattr(self, "_img_menu", None)
+                        and not getattr(self, "_settings", None)
+                        and not self._dialog_alive()):
                     hwnd = self._hwnd_root()
                     if hwnd:
                         user32 = ctypes.windll.user32
@@ -1593,42 +1572,6 @@ class LiveGlass:
             self.root.after(800, self._keep_on_top)
         except Exception:
             pass
-
-    def _ime_composing(self) -> bool:
-        """当前是否正在用输入法组字（还没上屏）。判不出来就当「没有」。
-
-        为什么要它：候选窗是**另一扇 topmost 窗**，和主窗在同一个 z 序带里；主窗每 800ms
-        顶一次就把候选框压回去（2026-12-13 实报：保持置顶时中文候选框被吃掉一截）。
-        组字期间跳过那一拍，候选框就能正常浮在上面；组字一结束（`GCS_COMPSTR` 为空）
-        看门狗自动恢复置顶。
-
-        查的是**焦点窗口**的 IME 上下文：Tk 里输入框和主窗共用一个 HWND，所以焦点窗口
-        就是它。`GCS_COMPSTR = 0x0008`，返回字节数 —— **> 2 才算有内容**（空串会返回 2，
-        那是结尾的 UTF-16 NUL，照它判会把「刚打完一个字」当成还在组字）。
-        """
-        try:
-            user32 = ctypes.windll.user32
-            hwnd = user32.GetFocus()
-            if not hwnd:
-                return False
-            imm = ctypes.windll.imm32
-            imm.ImmGetContext.restype = ctypes.c_void_p
-            imm.ImmGetContext.argtypes = [wintypes.HWND]
-            imm.ImmReleaseContext.restype = wintypes.BOOL
-            imm.ImmReleaseContext.argtypes = [wintypes.HWND, ctypes.c_void_p]
-            imm.ImmGetCompositionStringW.restype = ctypes.c_long
-            imm.ImmGetCompositionStringW.argtypes = [
-                ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
-            himc = imm.ImmGetContext(wintypes.HWND(hwnd))
-            if not himc:
-                return False
-            try:
-                n = imm.ImmGetCompositionStringW(himc, 0x0008, None, 0)
-                return int(n) > 2
-            finally:
-                imm.ImmReleaseContext(wintypes.HWND(hwnd), himc)
-        except Exception:
-            return False
 
     def _apply_topmost(self, on: bool) -> None:
         """把主窗放进 / 移出 topmost 带（设置页点一下立即生效，不用重开窗）。
