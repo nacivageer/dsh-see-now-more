@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "examples" / "floating-chat"))
 
 from window import (  # noqa: E402
     LiveGlass as Window, keep_on_top_enabled, topmost_reassert_allowed,
+    ime_hold_active, ime_latch_after_probe,
 )
 
 KEY = "keepOnTop"
@@ -119,6 +120,24 @@ def setting_row(key):
         if row[0] == key:
             return row
     raise AssertionError("设置页里没有 %r 这一行" % key)
+
+
+def test_ime_latch():
+    """组字黏滞：探测到就续期，探测不到保持到到期，不来回翻面。"""
+    now = 1000.0
+    # 没探测到：原样返回（0 表示从没组过字）
+    assert ime_latch_after_probe(composing=False, latch_until=0.0, now=now) == 0.0
+    # 探测到：续到 now+1.5
+    until = ime_latch_after_probe(composing=True, latch_until=0.0, now=now)
+    assert abs(until - (now + 1.5)) < 1e-9, until
+    # 还没到期又探测到：往后延
+    until2 = ime_latch_after_probe(composing=True, latch_until=until, now=now + 1.0)
+    assert abs(until2 - (now + 2.5)) < 1e-9, until2
+    # 探测不到但没到期：保持不变（这 1.5 秒里不许翻面）
+    assert ime_latch_after_probe(composing=False, latch_until=until2, now=now + 1.2) == until2
+    # 到期判定
+    assert ime_hold_active(latch_until=until2, now=now + 1.2) is True
+    assert ime_hold_active(latch_until=until2, now=until2) is False
 
 
 def test_topmost_gate():
@@ -350,6 +369,7 @@ def test_source_guard():
 
 
 def main():
+    test_ime_latch()
     test_topmost_gate()
     test_pure_gate()
     test_row_shape()

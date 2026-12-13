@@ -479,6 +479,21 @@ def topmost_reassert_allowed(*, want: bool, composing: bool = False, hidden: boo
     return not (hidden or collapsed or viewer or menu or settings or dialog)
 
 
+def ime_latch_after_probe(*, composing: bool, latch_until: float, now: float,
+                          hold: float = 1.5) -> float:
+    """组字黏滞：探测到组字就续期到 `now + hold`，探测不到就保持原值（到期自动失效）。
+
+    为什么要黏滞：输入法的组字状态在两次按键之间可能短暂为空。看门狗每 800ms 跑一次，
+    按「这一刻有没有组字」直接翻面，会变成每拍翻一次、窗闪。
+    """
+    return max(latch_until, now + hold) if composing else latch_until
+
+
+def ime_hold_active(*, latch_until: float, now: float) -> bool:
+    """黏滞还没到期 —— 这段时间按「正在组字」对待。"""
+    return latch_until > now
+
+
 def price_chip_enabled() -> bool:
     """底栏价格标签是否显示。
 
@@ -1559,9 +1574,30 @@ class LiveGlass:
                         self._settings["win"].lift()
                     except Exception:
                         pass
+                composing = False
+                try:
+                    now = time.monotonic()
+                    latched = ime_latch_after_probe(
+                        composing=self._ime_composing(),
+                        latch_until=getattr(self, "_ime_latch_until", 0.0), now=now)
+                    self._ime_latch_until = latched
+                    composing = ime_hold_active(latch_until=latched, now=now)
+                except Exception:
+                    composing = False
+                if composing and not getattr(self, "_ime_dropped", False):
+                    # 组字开始：**主动退出 topmost 带** —— 光「不顶」不够，我们早就在候选窗
+                    # 上面了，得让开。记账位 `_topmost_on` 不动：等组字一结束，下面这次
+                    # SetWindowPos 会把主窗重新顶回来。
+                    self._ime_dropped = True
+                    try:
+                        self.root.attributes("-topmost", False)
+                    except Exception:
+                        pass
+                elif not composing and getattr(self, "_ime_dropped", False):
+                    self._ime_dropped = False
                 if topmost_reassert_allowed(
                         want=True,
-                        composing=self._ime_composing(),
+                        composing=composing,
                         hidden=bool(self._hidden),
                         collapsed=bool(self._collapsed),
                         viewer=bool(self._viewer_alive()),
