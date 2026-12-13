@@ -18,7 +18,7 @@ const src = readFileSync(new URL('../examples/floating-chat/window.py', import.m
 test('「收藏/历史」的每一次 draw 都带 adapt=False', () => {
   const start = src.indexOf('if label == self.HISTORY_LABEL:');
   assert.ok(start > 0, '找不到底栏那颗按钮的绘制分支');
-  const end = src.indexOf('self._history_rect = (x0, y0, x1, y1)', start);
+  const end = src.indexOf('self._hits.put("history", (x0, y0, x1, y1))', start);
   assert.ok(end > start, '找不到分支的结尾');
   const seg = src.slice(start, end)
     .split('\n')
@@ -33,6 +33,6 @@ test('「收藏/历史」的每一次 draw 都带 adapt=False', () => {
 
 test('底栏那颗字仍然是黄字（颜色别被顺手改掉）', () => {
   const start = src.indexOf('if label == self.HISTORY_LABEL:');
-  const seg = src.slice(start, src.indexOf('self._history_rect = (x0, y0, x1, y1)', start));
+  const seg = src.slice(start, src.indexOf('self._hits.put("history", (x0, y0, x1, y1))', start));
   assert.match(seg, /fill="#e8c34a"/, '「收藏」不再是黄字了');
 });

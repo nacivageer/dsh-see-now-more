@@ -566,6 +566,11 @@ class HitMap:
         r = self._r.get(kind)
         return bool(r and r[0] <= x <= r[2] and r[1] <= y <= r[3])
 
+    def clear(self, kinds):
+        """状态切换时把一整批命中区收掉（收起/隐藏这类，坐标已经对不上）。"""
+        for k in kinds:
+            self._r[k] = None
+
     def export(self, pairs):
         """[(kind, 外部 kind)] → [(x0, y0, x1, y1, 外部 kind)]；顺序即垫板的优先级。"""
         out = []
@@ -1208,8 +1213,7 @@ class LiveGlass:
         # 原来三个属性各存一份矩形，画的时候顺手写、判的时候各抄一遍区间比较。
         self._hits = HitMap()
         self._settings = None
-        # 底部「历史记录」：按钮 rect + 弹窗句柄（弹窗是独立 Toplevel，不参与玻璃渲染）
-        self._history_rect = None
+        # 底部「历史记录」：弹窗句柄（弹窗是独立 Toplevel，不参与玻璃渲染）
         self._hist = None
         self._base_h = 0
         self._bar = None
@@ -1264,7 +1268,6 @@ class LiveGlass:
         self._delivered_key = None
         # 「回到最新」按钮（用户要求 ②）：不在底部且来了新消息时才亮
         self._new_below = False
-        self._jump_rect = None
         # 感官状态行（用户要求）：focus.json 的读取缓存
         self._focus_key = None
         self._focus_raw = {}
@@ -3777,12 +3780,10 @@ class LiveGlass:
             # 不清掉的话点「新消息」里的图会先命中上一轮气泡的「展开」三角
             self._btn_hits = []
             self._img_hits = []
-            self._history_rect = None
-            # `_jump_rect` 一并清：「回到最新」只在展开态画，但 `_press` 先判命中再判
-            # 状态 —— 留着它，收起态里点在预览气泡的那块地方就会去调 `_jump_to_latest`
+            # `jump` 一并清：「回到最新」只在展开态画，但 `_press` 先判命中再判状态 ——
+            # 留着它，收起态里点在预览气泡的那块地方就会去调 `_jump_to_latest`
             # （2026-12-10 实报：底栏被画进气泡正文的来源之一）
-            self._jump_rect = None
-            self._collapse_rect = None
+            self._hits.clear(("history", "jump", "collapse"))
             # 先换成折叠尺寸的几何，再按它裁上一帧，否则圆角遮罩还是整窗高度
             self._set_geometry(Geometry.for_size(self._geo.width, collapsed_height()))
             _two_win = self._two_window_enabled()
@@ -5072,7 +5073,7 @@ class LiveGlass:
     def _refresh_chip(self) -> None:
         """「收回」现在画在展开那条气泡的时间戳右边（2026-11-06 用户要求 ⑤）。
 
-        标题栏不再放这颗胶囊；这里只负责清掉旧版残留。`_collapse_rect` 交给
+        标题栏不再放这颗胶囊；这里只负责清掉旧版残留。`collapse` 那格交给
         `_paint_bubbles` 管（它每次重画都会重建），**不能在这里清** ——
         `_toggle_expand` 是先重画气泡、再调这里的。
         """
@@ -6166,7 +6167,7 @@ class LiveGlass:
         self._btn_hits = []
         self._img_hits = []
         self._bubble_hits = []          # 气泡整块 → entry（右键菜单命中用，2026-11-06）
-        self._collapse_rect = None
+        self._hits.put("collapse", None)
         # 文字选择的几何：这次真的画出来的行 + 每行在消息展示文本里的偏移。
         # 只收画出来的行，命中判定才不会选到视口外、看不见的字。
         self._sel_lines = []
@@ -6279,7 +6280,7 @@ class LiveGlass:
                         self.text.draw((cx0 + cx1) / 2, cy2, "收回", anchor="center",
                                        fill="#ffffff", size=10,
                                        tags=("bubbles", "chip2"))
-                        self._collapse_rect = (cx0, cy0, cx1, cy1)
+                        self._hits.put("collapse", (cx0, cy0, cx1, cy1))
                     except Exception:
                         pass
             by0 = (view_top + e["list_y"] + e["stamp_h"] - over) if is_open else (top + e["stamp_h"])
@@ -7126,8 +7127,8 @@ class LiveGlass:
         # 走到这儿 —— 那时 h 已经被「新消息」气泡撑高，底栏就画进气泡正文里：
         # 2026-12-10 实报，那颗「收藏」胶囊压在两行字上，旁边还浮着「N 个历史会话」。
         # 删完自己那几样就回，同时把命中矩形清掉（不能留着让下一次点击又触发）。
-        self._history_rect = None
-        self._jump_rect = None
+        self._hits.put("history", None)
+        self._hits.put("jump", None)
         if getattr(self, "_collapsed", False) or getattr(self, "_hidden", False):
             self._hist_hint_end = 0
             self._price_chip_x0 = None
@@ -7172,9 +7173,9 @@ class LiveGlass:
                                fill="#e8c34a", size=11, tags=("historybtn", "chrome"),
                                adapt=False, per_char=False)
         except Exception:
-            self._history_rect = None
+            self._hits.put("history", None)
             return
-        self._history_rect = (x0, y0, x1, y1)
+        self._hits.put("history", (x0, y0, x1, y1))
         # 右边：还有几个历史会话。
         # 2026-11-06 用户要求：**窄窗优先保价格标签** —— 这句可以缩成「8 条」甚至不画，
         # 但时段标签必须回来。所以先给价格标签占好位，再拿剩下的宽度挑文案。
@@ -7226,7 +7227,7 @@ class LiveGlass:
         仅主窗展开态有这一条（收起态没有底栏）。
         """
         c = self.canvas
-        self._jump_rect = None
+        self._hits.put("jump", None)
         if not getattr(self, "_new_below", False):
             return
         if getattr(self, "_collapsed", False) or getattr(self, "_hidden", False):
@@ -7261,13 +7262,13 @@ class LiveGlass:
                              tags=("jumpbtn", "chrome"))
             self.text.draw((x0 + x1) / 2, cy, label, anchor="center",
                            fill="#ffffff", size=9, tags=("jumpbtn", "chrome"))
-            self._jump_rect = (x0, cy - 11, x1, cy + 11)
+            self._hits.put("jump", (x0, cy - 11, x1, cy + 11))
         except Exception:
-            self._jump_rect = None
+            self._hits.put("jump", None)
 
     def _jump_to_latest(self) -> None:
         """滚回底部，并把「回到最新」收掉。"""
-        # 收起态的 `_jump_rect` 可能是展开态留下的（`_press` 先命中它再判状态）：
+        # 收起态的 `jump` 命中区可能是展开态留下的（`_press` 先命中它再判状态）：
         # 那时列表不可见，什么都不能画，只把标记收掉。
         if getattr(self, "_collapsed", False) or getattr(self, "_hidden", False):
             self._new_below = False
@@ -13934,13 +13935,11 @@ class LiveGlass:
                 self._open_image(src)
                 return
         # 「回到最新」（2026-11-06 用户要求 ②）
-        jr = getattr(self, "_jump_rect", None)
-        if jr is not None and jr[0] <= e.x <= jr[2] and jr[1] <= e.y <= jr[3]:
+        if self._hits.hit("jump", e.x, e.y):
             self._jump_to_latest()
             return
         # 底部那一栏【历史记录】：开/关回顾列表
-        hr = getattr(self, "_history_rect", None)
-        if hr is not None and hr[0] <= e.x <= hr[2] and hr[1] <= e.y <= hr[3]:
+        if self._hits.hit("history", e.x, e.y):
             self._toggle_history()
             return
         # 标题栏那颗【本插件设置】（2026-12-06 从「关联变更」改过来）：
@@ -13952,8 +13951,7 @@ class LiveGlass:
                 self._open_settings()
             return
         # 标题栏那颗「收回」
-        cr = getattr(self, "_collapse_rect", None)
-        if cr is not None and cr[0] <= e.x <= cr[2] and cr[1] <= e.y <= cr[3]:
+        if self._hits.hit("collapse", e.x, e.y):
             self._toggle_expand(self._expanded)
             return
         # 每次按下先把屏幕布局重新读一遍：拖动前插/拔显示器也能立刻生效

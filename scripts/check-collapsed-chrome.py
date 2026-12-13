@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples" / "floating-chat"))
 
-from window import LiveGlass as Window  # noqa: E402
+from window import HitMap, LiveGlass as Window  # noqa: E402
 
 
 class FakeCanvas:
@@ -108,8 +108,9 @@ def make_window(collapsed=True, width=480, height=818):
     w._price_last = None
     w._hist_hint_end = 123
     w._price_chip_x0 = 456
-    w._history_rect = (1, 2, 3, 4)
-    w._jump_rect = (10, 690, 90, 712)
+    w._hits = HitMap()
+    w._hits.put("history", (1, 2, 3, 4))
+    w._hits.put("jump", (10, 690, 90, 712))
     w._new_below = False
     w._expanded = None
     # 这两样展开态真的会读盘 / 读时间，这里给固定的空值
@@ -124,8 +125,8 @@ def test_history_bar_collapsed():
     Window._draw_history_bar(w)
     assert w.canvas.items == [], w.canvas.items
     assert w.text.drawn == [], w.text.drawn
-    assert w._history_rect is None, "收起态还留着「收藏」的命中矩形"
-    assert w._jump_rect is None, "收起态还留着「回到最新」的命中矩形"
+    assert w._hits.get("history") is None, "收起态还留着「收藏」的命中矩形"
+    assert w._hits.get("jump") is None, "收起态还留着「回到最新」的命中矩形"
     assert w._hist_hint_end == 0, w._hist_hint_end
     assert w._price_chip_x0 is None, w._price_chip_x0
     # 删过自己那两样（旧图元不能留）
@@ -140,7 +141,8 @@ def test_history_bar_expanded_still_draws():
     assert "line" in kinds, "分割线没了"
     assert "poly" in kinds, "「收藏」胶囊的底板没了"
     assert any(txt for _x, _y, txt in w.text.drawn), w.text.drawn
-    assert w._history_rect is not None and w._history_rect[2] > w._history_rect[0]
+    _hr = w._hits.get("history")
+    assert _hr is not None and _hr[2] > _hr[0]
 
 
 def test_scroll_by_collapsed():
@@ -185,10 +187,11 @@ def test_source_guards():
     src = inspect.getsource
     bar = src(Window._draw_history_bar)
     assert '_collapsed' in bar and 'return' in bar, "`_draw_history_bar` 少了收起判据"
-    assert 'self._history_rect = None' in bar and 'self._jump_rect = None' in bar, \
-        "`_draw_history_bar` 收起/清命中矩形的两行没了"
+    assert 'self._hits.put("history"' in bar and 'self._hits.put("jump"' in bar, \
+        "`_draw_history_bar` 收起/清命中区那两行没了"
     toggle = src(Window._toggle_collapse_tk)
-    assert 'self._jump_rect = None' in toggle, "收起时没清 `_jump_rect`"
+    assert 'self._hits.clear(("history", "jump", "collapse"))' in toggle, \
+        "收起时没一次收掉三样命中区"
     for name in ("_scroll_by", "_redraw_bubbles", "_jump_to_latest"):
         body = src(getattr(Window, name))
         assert '_collapsed' in body, "%s 少了收起判据" % name

@@ -1,9 +1,12 @@
 /**
- * title-hits.test.mjs — 标题栏三块命中区必须都走 HitMap（调 python 跑 check-title-hits.py）。
+ * hit-map.test.mjs — 命中区必须都走 HitMap（调 python 跑 check-hit-map.py）。
  *
- * 2026-12-14 把 ▾ / ✕ / 设置胶囊三个散落矩形属性收进 `HitMap`：画只 put、判只 hit、
- * 垫板进程要的 `hits` 列表走 export。这是「命中区从绘制里剥出来」的第一刀，
- * 后面 `_paint_bubbles` / `_settings_paint` 要照这个形状推。
+ * 2026-12-14 起把「画的时候顺手写命中矩形、判的时候各抄一遍区间比较」收成一张表：
+ * 画只 put、判只 hit、状态切换时 clear 一批、垫板进程要的 hits 列表走 export。
+ *
+ * 这是「命中区从绘制里剥出来」的第一批（标题栏三块 + 底栏「回到最新」「历史记录」+「收回」）。
+ * 剩下的是 list 形状那批（`_bubble_hits` / `_img_hits` / `_btn_hits` / `_notif_img_hits`）和
+ * `_quote_hit`，形状定下来之后按同一套推。
  *
  * 这里只做一件事：把脚本的结论带进 `node --test`，别让它变成又一个「记得跑」。
  */
@@ -28,9 +31,9 @@ function runPy(args) {
 const probe = runPy(['-c', 'import sys; print(sys.version_info[0])']);
 const hasPython = !probe.error && probe.status === 0;
 
-test('scripts/check-title-hits.py：HitMap 语义 + 三块矩形不再散装 + 垫板 kind 名不变',
+test('scripts/check-hit-map.py：HitMap 语义 + 旧矩形属性不再散装 + 收起时一次收三样',
   { skip: !hasPython && '没有 python' }, () => {
-    const r = runPy([join('scripts', 'check-title-hits.py')]);
+    const r = runPy([join('scripts', 'check-hit-map.py')]);
     assert.equal(r.status, 0, r.stderr || r.stdout);
     assert.match(r.stdout, /all passed/);
   });

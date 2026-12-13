@@ -1,21 +1,22 @@
 # -*- coding: utf-8 -*-
-"""check-title-hits.py — 标题栏三块命中区必须都走 HitMap。
+"""check-hit-map.py — 命中区必须都走 HitMap，不许再散装成 `self._xxx_rect`。
 
-2026-12-14 把 `_title_tri_rect` / `_title_close_rect` / `_bind_btn_rect` 三个散落属性
-收进 `HitMap`：画的时候 `put`、判的时候 `hit`、垫板进程要的 `hits` 列表走 `export`。
+2026-12-14 起把「画的时候顺手写命中矩形、判的时候各抄一遍区间比较」收成一张表：
+画只 `put`、判只 `hit`、状态切换时 `clear` 一批、垫板进程要的 `hits` 列表走 `export`。
 
-为什么值得钉住：分层表里那两个最大的绘制方法（`_paint_bubbles` / `_settings_paint`）
-都是「画的同时顺手写命中区」。不先把命中区从绘制里剥出来，换视觉模板就等于改交互——
+为什么值得钉住：`_paint_bubbles` / `_settings_paint` 那几个最大的绘制方法都是
+「画的同时顺手写命中区」。不先把命中区从绘制里剥出来，换视觉模板就等于改交互——
 而这类回归不会在截图里露头，只会表现为「按钮偶尔点不中」。
 
 这个脚本不建 Tk、不碰鼠标、不读写 `~/.dsh`，验三件事：
 
-  1. `HitMap` 的 put / get / hit / export 语义（含 None 与缺失 kind）；
-  2. 源码守卫：三个旧属性名不许再出现（否则等于又抄回一份散装矩形）；
-  3. 源码守卫：`_draw_header` 写完三块、`_press` 判到四回（setbtn 两回：一次「算不算点在外面」、
-     一次开关卡片）、`_panel_state` 用 `export` 且外部 kind 名没变。
+  1. `HitMap` 的 put / get / hit / clear / export 语义（含 None、缺失 kind、边界含在内）；
+  2. 源码守卫：已经迁进表的那批旧属性名不许回来（`_title_tri_rect` / `_title_close_rect` /
+     `_bind_btn_rect` / `_collapse_rect` / `_jump_rect` / `_history_rect`）；
+  3. 源码守卫：`_draw_header` 写完四回、`_press` 判到七回、`_toggle_collapse_tk` 用 `clear`
+     一次收三样、`_panel_state` 的外部 kind 名没变。
 
-跑法：python scripts/check-title-hits.py   （打印 all passed，exit 0）
+跑法：python scripts/check-hit-map.py   （打印 all passed，exit 0）
 """
 import sys
 from pathlib import Path
@@ -26,6 +27,10 @@ sys.path.insert(0, str(ROOT / "examples" / "floating-chat"))
 from window import HitMap  # noqa: E402
 
 SRC = (ROOT / "examples" / "floating-chat" / "window.py").read_text(encoding="utf-8")
+
+# 已经迁进 HitMap 的旧属性名（还有一批 list 形状的没迁，见清单）
+GONE = ("_title_tri_rect", "_title_close_rect", "_bind_btn_rect",
+        "_collapse_rect", "_jump_rect", "_history_rect")
 
 
 def method_body(name):
@@ -50,11 +55,15 @@ def main():
     assert h.export((("a", "x"), ("b", "y"), ("nope", "z"))) == [(10, 10, 20, 20, "x")]
     assert h.export((("b", "y"),)) == []
 
-    # 2. 旧属性一律不许回来
-    for old in ("_title_tri_rect", "_title_close_rect", "_bind_btn_rect"):
+    h.clear(("a", "b", "nope"))
+    assert h.get("a") is None and not h.hit("a", 15, 15)
+    assert h.export((("a", "x"),)) == []
+
+    # 2. 迁过的旧属性一律不许回来
+    for old in GONE:
         assert old not in SRC, "旧属性还在：%s" % old
 
-    # 3. 写入 / 判定 / 导出各就各位
+    # 3. 写入 / 判定 / 收尾 / 导出各就各位
     header = method_body("_draw_header")
     assert header.count("self._hits.put(") == 4, (
         "`_draw_header` 里 put 应有 4 处（tri / close / setbtn 成功 / setbtn 异常），实得 %d"
@@ -64,11 +73,19 @@ def main():
     assert 'self._hits.put("setbtn", None)' in header, "`_draw_header` 异常分支没清 setbtn"
 
     press = method_body("_press")
-    assert press.count("self._hits.hit(") == 4, (
-        "`_press` 里 hit 应有 4 处（setbtn 守卫 / close / tri / setbtn 开关），实得 %d"
+    assert press.count("self._hits.hit(") == 7, (
+        "`_press` 里 hit 应有 7 处（setbtn 守卫 / close / tri / jump / history / setbtn 开关 / collapse），实得 %d"
         % press.count("self._hits.hit("))
-    for kind in ("title_close", "title_tri", "setbtn"):
+    for kind in ("title_close", "title_tri", "jump", "history", "collapse", "setbtn"):
         assert 'self._hits.hit("%s"' % kind in press, "`_press` 少了 hit(%s)" % kind
+
+    toggle = method_body("_toggle_collapse_tk")
+    assert 'self._hits.clear(("history", "jump", "collapse"))' in toggle, (
+        "`_toggle_collapse_tk` 收起时没有用 clear 一次收掉三样")
+
+    bar = method_body("_draw_history_bar")
+    assert 'self._hits.put("history"' in bar and 'self._hits.put("jump"' in bar, (
+        "`_draw_history_bar` 里底栏两个命中区没走 put")
 
     panel = method_body("_panel_state")
     assert "self._hits.export(" in panel, "`_panel_state` 没走 export"
