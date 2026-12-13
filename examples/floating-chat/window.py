@@ -543,6 +543,39 @@ class _PanelGeo:
         self.width, self.height, self.shapes = int(w), int(h), tuple(shapes)
 
 
+class HitMap:
+    """命中区表：按 kind 存矩形，判命中与导出都只走这里。
+
+    2026-12-14 抽出：原来 ▾ / ✕ / 设置胶囊各存一个 `self._xxx_rect`，
+    画的时候顺手写属性、判的时候各处手抄 `r[0] <= x <= r[2] and r[1] <= y <= r[3]`。
+    现在画只 put、判只 hit；垫板进程要的 `hits` 列表走 `export`。
+    **顺序不归这张表管**：`_press` 仍是十步首判，三块矩形不是连续判的。
+    """
+    __slots__ = ("_r",)
+
+    def __init__(self):
+        self._r = {}
+
+    def put(self, kind: str, rect):
+        self._r[kind] = tuple(rect) if rect else None
+
+    def get(self, kind: str):
+        return self._r.get(kind)
+
+    def hit(self, kind: str, x: int, y: int) -> bool:
+        r = self._r.get(kind)
+        return bool(r and r[0] <= x <= r[2] and r[1] <= y <= r[3])
+
+    def export(self, pairs):
+        """[(kind, 外部 kind)] → [(x0, y0, x1, y1, 外部 kind)]；顺序即垫板的优先级。"""
+        out = []
+        for kind, ext in pairs:
+            r = self._r.get(kind)
+            if r:
+                out.append((int(r[0]), int(r[1]), int(r[2]), int(r[3]), ext))
+        return out
+
+
 def read_config() -> dict:
     """读 `watch-window.json`。用 `utf-8-sig`：带 BOM 的 UTF-8 是 Windows 记事本 /
     PowerShell `Set-Content -Encoding UTF8` 的默认产物，读不动就会**静默**丢掉
@@ -1171,8 +1204,9 @@ class LiveGlass:
         # 输入框"被点中"了没有：只有它能让边框变白 / 光标闪（2026-12-06 口径）
         self._settings_bind_active = False
         self._bind_err = ""
-        # 标题栏那颗【本插件设置】的命中矩形（原来这里是「关联变更」那颗 + 输入行的几个 rect）
-        self._bind_btn_rect = None
+        # 标题栏命中区（▾ / ✕ / 本插件设置胶囊）统一进 HitMap（2026-12-14）：
+        # 原来三个属性各存一份矩形，画的时候顺手写、判的时候各抄一遍区间比较。
+        self._hits = HitMap()
         self._settings = None
         # 底部「历史记录」：按钮 rect + 弹窗句柄（弹窗是独立 Toplevel，不参与玻璃渲染）
         self._history_rect = None
@@ -3280,12 +3314,8 @@ class LiveGlass:
             slab = (12, 12, w - 12, 66)
         n = getattr(self, "_notif", None)
         bubble = tuple(int(v) for v in n["bubble"]) if n else None
-        hits = []
-        for rect, kind in ((getattr(self, "_title_tri_rect", None), "panel_expand"),
-                           (getattr(self, "_title_close_rect", None), "panel_close")):
-            if rect:
-                hits.append((int(rect[0]), int(rect[1]),
-                             int(rect[2]), int(rect[3]), kind))
+        hits = self._hits.export((("title_tri", "panel_expand"),
+                                  ("title_close", "panel_close")))
         return {"width": w, "height": h, "slab": slab,
                 "bubble": bubble, "hits": hits}
 
@@ -4374,7 +4404,7 @@ class LiveGlass:
         截成「点击这个展…」，两种文案不如只用一种）；放不下就降字号，再不行才截断。
         """
         w = self._geo.width
-        rect = getattr(self, "_title_tri_rect", None)
+        rect = self._hits.get("title_tri")
         tri_cx = ((rect[0] + rect[2]) / 2.0) if rect else (w - 91)
         cy = NOTIF_TOP + 14
         f10 = self.fonts.get(10)
@@ -5003,8 +5033,8 @@ class LiveGlass:
                        tags=("header", "close"))
         # 判定范围跟着放大：原来按字形算（三角 16×13、✕ 只有一个字宽），
         # 现在各给一整块矩形，由 `_press` 先判 —— 见 2026-11-06 用户要求。
-        self._title_tri_rect = (tri_cx - 18, cy - 19, tri_cx + 18, cy + 19)
-        self._title_close_rect = (w - 70, cy - 19, w - 26, cy + 19)
+        self._hits.put("title_tri", (tri_cx - 18, cy - 19, tri_cx + 18, cy + 19))
+        self._hits.put("title_close", (w - 70, cy - 19, w - 26, cy + 19))
         # 右侧排布：会话文字 | 【关联变更】| ▾ | ✕。原来会话文字贴到 w-112，
         # 和 ▾ 之间只有 18px，塞不下按钮 —— 整体左移给按钮腾位。
         # 胶囊宽度按文字实测宽 + 左右各 9px：框正好裹住四个字，不空也不裁（2026-11-05 用户要求）
@@ -5022,9 +5052,9 @@ class LiveGlass:
                              tags=("header", "setbtn", "setbtnbg"))
             self.text.draw((bx0 + bx1) // 2, cy, label, anchor="center",
                            fill="#ffffff", size=10, tags=("header", "setbtn"))
-            self._bind_btn_rect = (bx0, cy - 15, bx1, cy + 15)
+            self._hits.put("setbtn", (bx0, cy - 15, bx1, cy + 15))
         except Exception:
-            self._bind_btn_rect = None
+            self._hits.put("setbtn", None)
         # 标题栏与消息区之间的装饰分割线：标题条下沿 66+pad、消息区 104+pad，
         # 落在 78+pad 上正好居中；两端内缩，不做成整窗宽
         try:
@@ -13877,20 +13907,15 @@ class LiveGlass:
         # **但点在标题栏那颗【本插件设置】上不算"外面"**：那一下要留给下面那个 toggle
         #（2026-11-19 用户要求：再点一次应该收起，而不是重开）。2026-12-06 改到标题栏之后，
         # 判定矩形也换成标题栏那颗的 —— 原来挂在输入行最右那颗胶囊上（那颗已经没了）。
-        _setr = getattr(self, "_bind_btn_rect", None)
-        _on_set_btn = bool(
-            _setr and _setr[0] <= e.x <= _setr[2] and _setr[1] <= e.y <= _setr[3]
-        )
+        _on_set_btn = self._hits.hit("setbtn", e.x, e.y)
         if getattr(self, "_settings", None) and not _on_set_btn:
             self._close_settings()
         self._sel_drag = False
         # 标题栏 ▴/▾ 与 ✕：整块矩形判定（2026-11-06 用户要求判定范围同步加大）
-        r = getattr(self, "_title_close_rect", None)
-        if r is not None and r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
+        if self._hits.hit("title_close", e.x, e.y):
             self._close()
             return
-        r = getattr(self, "_title_tri_rect", None)
-        if r is not None and r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
+        if self._hits.hit("title_tri", e.x, e.y):
             self.toggle_collapse()
             return
         # 先看有没有点中气泡上的「展开 / 收回」按钮
@@ -13920,8 +13945,7 @@ class LiveGlass:
             return
         # 标题栏那颗【本插件设置】（2026-12-06 从「关联变更」改过来）：
         # 开着就收起，没开就打开。关联变更多了一行输入，挪进卡片里了。
-        r = getattr(self, "_bind_btn_rect", None)
-        if r is not None and r[0] <= e.x <= r[2] and r[1] <= e.y <= r[3]:
+        if self._hits.hit("setbtn", e.x, e.y):
             if getattr(self, "_settings", None):
                 self._close_settings()
             else:
