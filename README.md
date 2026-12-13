@@ -259,6 +259,9 @@ DSH 升级会整体替换它托管的 Python runtime（`resources/runtime/primar
   [docs/升级复验.md](./docs/升级复验.md) 手工核。
 - `node scripts/install-dev.mjs --check` —— 依赖，缺了按这张表补：
 
+插件启动时会比一次**运行中的** DSH 版本：变了就往窗绑定的会话提一句（`npm run check:upgrade`），
+没绑定会话就等下一次 `status` 带一行。**只提醒，不自动跑**，跑不跑由会话里的人判断。
+
 | 级别 | 包 | 少了会怎样 |
 |---|---|---|
 | **必须** | `tkinter` / `Pillow` / `mss` / `numpy` | 悬浮窗、取框、画圈、截屏都不能用（`--check` 的 python 行就是这四件） |

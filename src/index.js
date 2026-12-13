@@ -21,6 +21,7 @@ import { ensureConfiguredVoice, detachAdapters, attachedAdapters,
 import { HOST_VOICE_SPEC } from './host-tts.js';
 import { ensureRestartBye, restartByeLine } from './restart-bye.js';
 import { ensureRestartHello } from './restart-hello.js';
+import { readDshVersion, noteUpgrade, markNotified, upgradeNoticeText, dshVersionLine } from './upgrade-watch.js';
 import { speechSubscribers, onSpeech, emitSpeech } from './speech.js';
 import { condenseForSpeech } from './condense.js';
 import { modeAnnounceText, shouldAnnounceMode } from './mode-announce.js';
@@ -192,6 +193,15 @@ const SUBTITLE_MAX_FRAMES = 4;
 const VERSION = (() => {
   try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version; } catch { return '?'; }
 })();
+
+/**
+ * 运行中的 DSH 版本与「变了还没告诉谁」（2026-12-13，`upgrade-watch.js`）。
+ *
+ * 读不到就是 `?`；`pendingUpgrade` 只在「版本变了、但启动时没绑定会话 / 投递失败」时挂着，
+ * 下一次 `status` 带一句就清掉 —— 提醒只发一次。
+ */
+let dshVersion = '?';
+let pendingUpgrade = null;
 
 // 三个都在 inject 里声明：cordis 的属性访问只沿 fiber 父链找**已注册**的服务，
 // 不声明时 `ctx.attachments` 是 undefined，而且 `?.` 挡不住（get 陷阱直接 throw）。
@@ -3219,6 +3229,15 @@ async function registerAll(ctx) {
               : '没配 —— 写 ~/.dsh/voice.json 的 {"adapter":"…"} 才有声音');
 
         const lp = loop?.state() ?? null;
+        /**
+         * DSH 版本那一行：常驻只有版本号；「版本变了但启动时没送到」的那种，在这里补一句
+         * 并当场落成已送出 —— 提醒只发一次，不靠每次都出现来提醒。
+         */
+        const upgradeLine = dshVersionLine(dshVersion, pendingUpgrade);
+        if (pendingUpgrade) {
+          try { markNotified({ dir: chatDir(), log }); } catch { /* 记不进去不挡 status */ }
+          pendingUpgrade = null;
+        }
         // 重启状态（2026-11-27）：排队中/上次结果 —— 模型排完重启，下一次就是靠这一行收到回执
         const restartText = restartLine(readRestartState(chatDir()));
         // 能力状态（固定枚举）：一行看全「现在能不能用」；非 ready 带原因
@@ -3249,6 +3268,8 @@ async function registerAll(ctx) {
             + `\n循环：${loopLine(lp)}`
             // 绑定：**"窗里怎么混进别的会话的话"时第一个要看的就是这一行**
             + `\n绑定会话：${boundSessionNow() ?? '没绑（跟着最近说话的会话走）'}`
+            // DSH 版本：升级后「插件坏了」第一个要看的边界；有未送的提醒就在这里补一句（只补一次）
+            + `\n${upgradeLine}`
             // 收话器：**"我在窗里打字它没反应"时第一个要看的就是这一行**
             + `\n窗内收话：${relayTimer ? '开（没有采集循环、或循环没有投递目标时，窗里打的话也会投给绑定会话）· relay v5' : '关'}`
             // 队列：手上有没有攒着没取走的图 —— `pending` 一直是 1 时模型不会收到新图，只会一直被叫
@@ -3420,6 +3441,49 @@ async function registerAll(ctx) {
       }
     } catch (e) {
       log(`宿主坐标写不进：${e?.message ?? e}`);
+    }
+
+    /**
+     * **DSH 版本变了就提醒会话一次**（2026-12-13）。
+     *
+     * 为什么在这里：插件依赖 DSH 的内部接口和托管 Python，升级后坏掉是正常预期；
+     * 而「升级了没有」只有启动那一刻看得到。提醒只发一次 —— 投进**窗绑定的会话**
+     * （不是任意会话：投给谁谁就会跑起来），没有绑定就挂 `pendingUpgrade`，
+     * 等下一次 `status` 补一句。**不自动跑复验**，跑不跑由收到的人判断。
+     */
+    try {
+      dshVersion = readDshVersion();
+      const up = noteUpgrade({ dir: chatDir(), version: dshVersion, log });
+      if (up.changed) {
+        pendingUpgrade = { from: up.from, to: up.to };
+        try {
+          appendNotice(`DSH 版本变化：${up.from} → ${up.to}（复验：npm run check:upgrade）`, boundSessionNow() ?? '');
+        } catch { /* 窗里那条写不进不影响会话提醒 */ }
+        const sid = boundSessionNow();
+        if (sid) {
+          try {
+            const w = await wakeSession(ctx, {
+              sessionId: sid, text: upgradeNoticeText(up.from, up.to), sourceKind: 'see-now',
+            });
+            log(w?.ok ? `升级提醒已送进会话 ${sid}（${w.via}）` : `升级提醒送不进会话：${w?.reason ?? '?'}`);
+            if (w?.ok) {
+              markNotified({ dir: chatDir(), log });
+              pendingUpgrade = null;
+            }
+          } catch (e) {
+            log(`升级提醒送进会话出错：${e?.message ?? e}`);
+          }
+        } else {
+          log('DSH 版本变化：没有绑定会话，提醒留到下一次 status');
+        }
+      } else if (up.pending) {
+        pendingUpgrade = { from: up.from, to: up.to };
+        log('DSH 版本变化：上次没送到，这一次 status 里补一行');
+      } else if (!up.ok) {
+        log(`升级检查跳过：${up.reason}`);
+      }
+    } catch (e) {
+      log(`升级检查失败：${e?.message ?? e}`);
     }
   } catch (e) {
     const msg = String(e?.message ?? e);
