@@ -13949,9 +13949,21 @@ class LiveGlass:
         self._clear_sel()
         mode = self._edge_at(e.x, e.y)
         if mode:
+            w0, h0 = self.root.winfo_width(), self.root.winfo_height()
+            # 拿不到真实尺寸都别开始缩放：`_motion` / `_release` 里的 `max(MIN_*, …)` 会把异常值
+            # 洗成「合法的小尺寸」，再经 `_save_geometry` 写进配置（2026-12-13 那次「点一下边框就
+            # 缩到 480x420」的嫌疑链，见 docs/决策记录.md 与交接文）。判据只收「还没映射」和
+            # 「尺寸是 Tk 的未映射值 1」这两种：收起态本来就可能比 MIN_H 矮（那时拖边改的是气泡
+            # 封顶高度），按 MIN 拦会把这个正常功能一起废掉。
+            if (not self.root.winfo_ismapped()) or w0 <= 1 or h0 <= 1:
+                print(f"[resize] refuse start size={w0}x{h0} mode={mode} "
+                      f"mapped={self.root.winfo_ismapped()}", flush=True)
+                return
             self._resize = (mode, e.x_root, e.y_root,
-                            self.root.winfo_x(), self.root.winfo_y(),
-                            self.root.winfo_width(), self.root.winfo_height())
+                            self.root.winfo_x(), self.root.winfo_y(), w0, h0)
+            # 新手势开始就清掉上一次的目标：`_release` 会无条件读 `_resize_target`，
+            # 上一次手势没走到 release（中断 / 异常）时旧值会被这一次误用。
+            self._resize_target = None
             self._drag = None
             self._preview_size = (0, 0)
             self._pause.set()
@@ -14103,6 +14115,21 @@ class LiveGlass:
                     pass
         if self._resize:
             target = getattr(self, "_resize_target", None)
+            # 抓幽灵：把这一次缩放事务的全部输入留一行。2026-12-13 那次「点一下边框就缩到
+            # 480x420」至今没能稳定复现；下次再现时，只有这条能把「按下读到的尺寸 / 有没有
+            # motion 生成 target / 实时尺寸 / 用户态高度 / 映射状态 / 下限有没有被触发」一次对上。
+            # `clamp=True` 就是有值被 `max(MIN_*, …)` 洗成下限了。
+            try:
+                w_now, h_now = self.root.winfo_width(), self.root.winfo_height()
+                print(f"[resize] release mode={self._resize[0]} "
+                      f"start={self._resize[5]}x{self._resize[6]} target={target} "
+                      f"actual={w_now}x{h_now} geom={self.root.winfo_geometry()} "
+                      f"saved_h={getattr(self, '_saved_h', None)} "
+                      f"pad={getattr(self, '_pad', 0)} extra={getattr(self, '_input_extra', 0)} "
+                      f"mapped={self.root.winfo_ismapped()} "
+                      f"clamp={w_now < MIN_W or h_now < MIN_H}", flush=True)
+            except Exception:
+                pass
             if target:
                 # 合并节流会丢掉最后一帧，松手时把最终尺寸补上
                 self.root.geometry(f"{target[0]}x{target[1]}+{target[2]}+{target[3]}")
