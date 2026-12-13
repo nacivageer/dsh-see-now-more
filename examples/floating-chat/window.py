@@ -7919,9 +7919,15 @@ class LiveGlass:
                       fill="#e6eef8", font=self.fonts.spec(14, True))
         c.create_text(pad, pad + 34, anchor="nw", fill="#9fb0c8",
                       font=self.fonts.spec(10), width=w - pad * 2, text=body)
-        bw, bh, by = 88, 32, h - 52
-        no = (w - pad - bw, by, w - pad, by + bh)
-        yes = (no[0] - bw - 10, by, no[0] - 10, by + bh)
+        # 按钮宽度按标签实际量，不写死（2026-12-13 实报：11pt 的「改成 3 天」在 150% 缩放下
+        # 量到 94px，比原来固定 88px 的胶囊还宽；「改成 30 天」108px，文字直接压在白描边上）
+        bh, by = 32, h - 52
+        fbtn = self.fonts.get(11, True)
+        gap = 10
+        w_no = max(88, fbtn.measure("取消") + 34)
+        w_yes = max(88, fbtn.measure(f"改成 {days} 天") + 34)
+        no = (w - pad - w_no, by, w - pad, by + bh)
+        yes = (no[0] - w_yes - gap, by, no[0] - gap, by + bh)
         for (bx0, b0, bx1, b1), label, tag in (
             ((yes, f"改成 {days} 天", "cyes")),
             ((no, "取消", "cno")),
