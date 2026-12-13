@@ -227,12 +227,17 @@ export async function wakeSession(ctx, { sessionId, text, steer = false, sourceK
       if (sessions?.flush && agent.session) flushed = await sessions.flush(agent.session);
     } catch { flushed = false; }
     /**
-     * **flush 失败不能当成叫醒成功**（P2-6）：`followup` 只进收件箱，`flush` 才把它
-     * 真正推进会话。`flushed:false` 以前没人读，唤醒实际丢了、`wakeWithRetry` 也不重试。
-     * `flushed === null`（宿主没有 flush）仍按成功 —— 那是老环境，不是失败。
+     * **flush 失败 = 消息已经在收件箱里了，但可能没落盘**（2026-12-13 核过宿主源码）：
+     * `agent.followup(msg)` → `send(msg,'next-turn',true)` → `inbox.splice(...)` + `wakeDriver()`，
+     * 它压根不经过 `sessions.flush()`；`flush` 只是把 `session/flush` 发给监听者、等它们落盘
+     * （`dsh-session-store` 的 `flush()`）。
+     *
+     * 所以这里返回 `ok:false` 是给调用方"别当成功"的信号，但必须带 `queued:true` ——
+     * **重发就是双发**：消息已经排进下一轮，只是不确定写没写进盘。以前 `wakeWithRetry`
+     * 拿 `ok:false` 就当没投出去、换个新 id 重来，用户会收到两遍。
      */
     if (flushed === false) {
-      return { ok: false, reason: 'flush-failed', via, flushed: false, messageId: msg.id };
+      return { ok: false, reason: 'flush-failed', via, flushed: false, queued: true, messageId: msg.id };
     }
     return { ok: true, via, flushed, messageId: msg.id };
   } catch (e) {
@@ -251,6 +256,12 @@ export async function wakeWithRetry({ ctx, sessionId, text, note = () => {}, app
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try { r = await wakeSession(ctx, { sessionId, text, steer, sourceKind, images }); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
     if (r?.ok) return r;
+    /**
+     * **已经进了收件箱的不许重发**（`queued:true`，目前只有 flush-failed 这一种）：
+     * 消息排在下一轮了，只是不确定落盘；换个新 id 再发一次，用户会收到两遍。
+     * 没进收件箱的失败（解析不到会话 / 控制器缺失 / 抛在 followup 之前）才值得重试。
+     */
+    if (r?.queued) return r;
     if (attempt === 0) await new Promise((res) => setTimeout(res, 800));
   }
   const reason = String(r?.reason ?? 'unknown').slice(0, 120);

@@ -1,9 +1,13 @@
 /**
- * wake-flush.test.mjs — P2-6：`sessions.flush()` 失败不能当叫醒成功。
+ * wake-flush.test.mjs — `sessions.flush()` 失败既不能当成功，也不能当「没投出去」。
  *
- * `agent.followup()` 只把消息放进收件箱，`sessions.flush()` 才真正推进会话。
- * 以前 `flushed` 字段全仓库没人读，flush 返回 false 时 `wakeSession` 仍报 ok:true，
- * `wakeWithRetry` 不重试 —— 用户侧就是"它没反应"。
+ * 2026-12-13 对着宿主源码核过：`agent.followup()` → `send(msg,'next-turn',true)` →
+ * `inbox.splice(...)` + `wakeDriver()`，消息直接进收件箱并叫醒驱动；`sessions.flush()`
+ * 只是把 `session/flush` 派发给监听者、等它们落盘（`dsh-session-store` 的 `flush()`）。
+ * 所以 flush 失败 = 消息已经在队里、但可能没写进盘。
+ *
+ * 两条结论：`wakeSession` 要报 `ok:false`（别当成功），但要带 `queued:true`；
+ * `wakeWithRetry` 看到 `queued` 就不许换新 id 重发（那是双发）。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -42,6 +46,7 @@ test('flush 返回 false：wakeSession 报 ok:false（不再当成功）', async
   assert.equal(r.ok, false);
   assert.equal(r.reason, 'flush-failed');
   assert.equal(r.flushed, false);
+  assert.equal(r.queued, true, 'followup 已经进了收件箱，要标出来');
 });
 
 test('宿主没有 flush（老环境）：仍按成功，别把它当失败', async () => {
@@ -64,10 +69,35 @@ test('宿主没有 flush（老环境）：仍按成功，别把它当失败', as
   assert.equal(sent.length, 1);
 });
 
-test('wakeWithRetry：第一次 flush 失败会重试，第二次成功', async () => {
+test('wakeWithRetry：flush 失败时不再重发（消息已在收件箱，重发会双发）', async () => {
   const { ctx, sent } = rig({ flushes: [false, true] });
   const r = await wakeWithRetry({ ctx, sessionId: 's1', text: 'x', note: () => {} });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'flush-failed');
+  assert.equal(r.queued, true);
+  assert.equal(sent.length, 1, 'flush 失败后不要换新 id 再发一次');
+});
+
+test('wakeWithRetry：投递前就失败（没进收件箱）仍然重试一次', async () => {
+  let calls = 0;
+  const sent = [];
+  const agent = { session: { id: 's1' }, followup: (m) => sent.push(m) };
+  const ctx = {
+    get(name) {
+      if (name === 'sessionController') {
+        return {
+          resolveAgent: async () => {
+            calls += 1;
+            if (calls === 1) return { error: new Error('agent not ready') };
+            return { agent };
+          },
+        };
+      }
+      return null;
+    },
+  };
+  const r = await wakeWithRetry({ ctx, sessionId: 's1', text: 'x', note: () => {} });
   assert.equal(r.ok, true);
-  assert.equal(r.flushed, true);
-  assert.equal(sent.length, 2, 'flush 失败后没有重试');
+  assert.equal(sent.length, 1, '第二次才真投出去，只该有一条');
+  assert.equal(calls, 2);
 });
