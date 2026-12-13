@@ -29,7 +29,7 @@
  */
 
 
-import { startTicker, wakeWithRetry, deliveryMode } from './timer.js';import { windowAlive, windowPidAlive, takeWindowBye } from './window.js';
+import { startTicker, wakeWithRetry, raceWake, deliveryMode } from './timer.js';import { windowAlive, windowPidAlive, takeWindowBye } from './window.js';
 import { transcriptPath, transcriptRelPath } from './transcript.js';
 
 import { appendSpoken, chatWatcherShared, chatWaiterCount, dshHome, isFloatUserEntry, lastSaidNote,
@@ -84,6 +84,26 @@ const LINE_WAKE_GAP_MS = 60_000;
  */
 const IDLE_WAKE_MS = 15 * 60_000;
 const TICK_MS = 2000;
+
+/**
+ * 插话投递**失败之后**该怎么办。纯判断，没有副作用，`tick` 里照它执行。
+ *
+ * 为什么要分三种而不是"失败就重投"：
+ *   - `timeout`：`wake()` 只是 10 秒没等到宿主回话，底层 `wakeWithRetry` 可能已经把
+ *     这句话投进去了。重投就是双投（用户看到两句一样的话）。
+ *   - `flush-failed`：`agent.followup()` 已经调用过，消息进了宿主收件箱，只是 flush
+ *     没确认。同样不能当"确定没投"。
+ *   - 其它（没绑会话、解析不到、followup 之前就抛了）：确定没投出去，放回队首重投最省事。
+ *
+ * 两种情况返回 `unknown`：**不重投、也不标 relay-seen**。不标的原因是让插件重载时
+ * 那段按 `at` 去重的补投把它捞回来 —— 那是另一条路，不会和这条撞。
+ */
+export function interjectAftermath({ ok = false, reason = null } = {}) {
+  if (ok) return 'delivered';
+  if (reason === 'timeout' || reason === 'flush-failed') return 'unknown';
+  return 'requeue';
+}
+
 
 /**
  * 回合状态超过这么久没有任何事件，就按「没在跑」算。
@@ -506,6 +526,12 @@ export function startLoop({
   let deadTicks = 0;
   let lastWakeOk = null;
   /**
+   * 最近一次 `wake()` 的归属：`ok` / `failed` / `unknown`（超时、flush-failed）。
+   * 插话那条路要拿它决定"放回队列重投"还是"认了不重投"，见 `interjectAftermath()`。
+   */
+  let lastWakeOutcome = null;
+  let lastWakeReason = null;
+  /**
    * 「没人在看」的收工线（判据见 `shouldGoIdle`）。
    *
    * 社区实报「装上后会卡读图循环」—— 因为常驻循环**只有"采集停了"一个退出条件**。
@@ -861,11 +887,13 @@ export function startLoop({
     return lastSaidNote({ maxAgeSec: 300, clipLen: 70 });
   }
 
-  async function wake(text, { cooldownMs = WAKE_MIN_GAP_MS, steer = false } = {}) {
+  async function wake(text, { cooldownMs = WAKE_MIN_GAP_MS, steer = false, onLate = null } = {}) {
     const to = resolveTarget();
     if (!to) {
       // 没有目标就给个明确说法：静默返回会让"叫不醒"看起来像采集坏了
       log('没有可投递的会话（窗口没绑定），这一拍不叫');
+      lastWakeOutcome = 'failed';
+      lastWakeReason = 'no-target';
       return false;
     }
     // `steer` 只是"允许插话"；真的插不插话看目标会话有没有在跑回合 ——
@@ -892,27 +920,40 @@ export function startLoop({
      *
      * 超时不算"叫不醒"（不动 `consecutiveFails`）：宿主慢不等于会话没了。
      */
-    const settled = await Promise.race([
-      wakeWithRetry({
-        ctx, sessionId: to, text, log, steer: mode === 'steer',
-        appendMeta: (m) => appendSpoken('meta', m, { speak: false }),
-      }).then((r) => ({ r })).catch((e) => ({ r: { ok: false, reason: String(e?.message ?? e) } })),
-      new Promise((res) => {
-        const t = setTimeout(() => res({ timeout: true }), WAKE_TIMEOUT_MS);
-        t.unref?.();
-      }),
-    ]);
+    const pending = wakeWithRetry({
+      ctx, sessionId: to, text, log, steer: mode === 'steer',
+      appendMeta: (m) => appendSpoken('meta', m, { speak: false }),
+    }).then((r) => ({ r })).catch((e) => ({ r: { ok: false, reason: String(e?.message ?? e) } }));
+    const timeout = new Promise((res) => {
+      const t = setTimeout(() => res({ timeout: true }), WAKE_TIMEOUT_MS);
+      t.unref?.();
+    });
+    /**
+     * 超时只是"这一拍不等了"，底层还在跑。迟到的那份结果**照样接**（`raceWake` 的 onLate），
+     * 否则投递成功也没人记 —— 窗口永远停在"发送失败"，`relay-seen` 也不会写。
+     */
+    const settled = await raceWake(pending, timeout, (late) => {
+      try { onLate?.(late?.r ?? { ok: false, reason: 'wake-rejected' }); } catch { /* 迟到回执尽力而为 */ }
+    });
     if (settled.timeout) {
       log(`叫醒超时（宿主 ${WAKE_TIMEOUT_MS}ms 没回），这一拍放过 —— 那条消息可能稍后仍会送达`);
+      // **超时不是"确定没投"**：底层 wakeWithRetry 还在跑，可能稍后成功。谁要用这个结果
+      // 决定"重投"，都得先看到它是 unknown（见 interjectAftermath）。
+      lastWakeOutcome = 'unknown';
+      lastWakeReason = 'timeout';
       return false;
     }
     const r = settled.r;
     lastWakeOk = Boolean(r?.ok);
     if (r?.ok) {
+      lastWakeOutcome = 'ok';
+      lastWakeReason = null;
       wakeCount += 1;
       consecutiveFails = 0;
       return true;
     }
+    lastWakeOutcome = r?.reason === 'flush-failed' ? 'unknown' : 'failed';
+    lastWakeReason = r?.reason ?? null;
     wakeFailures += 1;
     consecutiveFails += 1;
     if (consecutiveFails >= WAKE_FAILS_MAX) {
@@ -1088,10 +1129,55 @@ export function startLoop({
         const text = `[看屏幕·用户插话] 「${said.text}」\n`
           + '**先说话，再干活** —— 用 `say` 回他（普通回复他一个字都看不到，也不会被念）。'
           + '要同时看一眼就调 `see_now({action:"peek"})`，图马上给你。';
-        const ok = await wake(text, { steer: true });
+        const ok = await wake(text, {
+          steer: true,
+          /**
+           * 超时之后才可能来的那份结果（`raceWake` 的迟到回调，最多一次）。
+           * 超时那一刻我们只是"不知道"，所以这里要按最终结果补账：
+           * 成功 → 回执改成已送达 + 标 relay-seen；确定失败 → 放回队首；
+           * flush-failed 仍是未知 → 不动（留着让重载时按 `at` 补投）。
+           */
+          onLate: (late) => {
+            const lateOk = Boolean(late?.ok);
+            const outcome = interjectAftermath({ ok: lateOk, reason: late?.reason ?? null });
+            if (outcome === 'unknown') {
+              appendLiftDebug(`插话迟到回执仍未知（${late?.reason ?? 'unknown'}）：at=${said.at}，不重投`);
+              return;
+            }
+            markDelivered(said.at, lateOk);
+            if (lateOk) {
+              markRelaySeen(said.at);
+              appendLiftDebug(`插话迟到送达：at=${said.at}`);
+            } else {
+              queue.unshift(said);
+              appendLiftDebug(`插话迟到失败（${late?.reason ?? 'unknown'}）：at=${said.at}，放回队列`);
+            }
+          },
+        });
+        /**
+         * 失败之后**不能默认"没投出去"**：超时的时候底层可能已经在送了。
+         * 三种收法见 `interjectAftermath()`；这里只管执行。
+         */
+        const after = interjectAftermath({ ok, reason: lastWakeReason });
         markDelivered(said.at, ok);     // 窗口据此把「发送中」换成「已送达 / 发送失败」
-        // 交给了会话就记一笔：插件重载时 relay 的启动补投不许再把这一条投一遍
-        if (ok) markRelaySeen(said.at);
+        if (after === 'delivered') {
+          // 交给了会话就记一笔：插件重载时 relay 的启动补投不许再把这一条投一遍
+          markRelaySeen(said.at);
+        } else if (after === 'unknown') {
+          /**
+           * 超时 / flush-failed：底层可能已经送出去了。**不重投**（会双投），
+           * 也不标 relay-seen —— 插件重载时那一路补投按 `at` 去重，能把它捞回来。
+           * 这一轮里窗口显示"发送失败"是对的：此刻确实不知道投没投成。
+           */
+          appendLiftDebug(`插话投递未知（${lastWakeReason}）：at=${said.at}，不重投`);
+        } else {
+          /**
+           * 确定没投出去（没绑会话 / 解析不到 / followup 之前就抛了）：放回**队首**。
+           * 保留原 `at` —— 投成了会把同一条回执改成"已送达"，窗口按 `at` 对账不会多出一条。
+           */
+          queue.unshift(said);
+          appendLiftDebug(`插话投递失败（${lastWakeReason ?? 'unknown'}）：at=${said.at}，放回队列重试`);
+        }
         return;
       }
 

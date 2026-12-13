@@ -258,3 +258,39 @@ export async function wakeWithRetry({ ctx, sessionId, text, note = () => {}, app
   note(`wake failed: ${reason}`);
   return r ?? { ok: false, reason: 'unreachable' };
 }
+
+/**
+ * 拿"投递结果"和"超时信号"赛跑：**超时只影响这一次等多久，不取消底层投递**。
+ *
+ * 为什么要单独一个函数：`Promise.race()` 输掉的那个 Promise 照样会跑完，只是没人接它的结果。
+ * 于是 `wake()` 超时返回 false 之后，底层 `wakeWithRetry()` 可能稍后**投递成功** ——
+ * 上面那行日志（"那条消息可能稍后仍会送达"）就是在说这件事，但调用方拿不到它。
+ *
+ * 这里把迟到的结果接住，按原样回调一次（`onLate`）。它只在**超时之后**才触发：
+ * 准时落定的那次调用已经拿到 `settled` 了，不需要第二份回执。
+ *
+ * @param {Promise<any>} promise 底层投递（`{r}` 形状由调用方决定）
+ * @param {Promise<any>} timeout 超时信号（`{timeout:true}`）
+ * @param {(value:any)=>void} onLate 迟到结果，**最多一次**
+ */
+export async function raceWake(promise, timeout, onLate = () => {}) {
+  let timedOut = false;
+  let lateHandled = false;
+  let settled = null;
+  const notifyLate = (value) => {
+    if (!timedOut || lateHandled) return;
+    lateHandled = true;
+    try { onLate(value); } catch { /* 迟到回执失败不影响投递结果 */ }
+  };
+  const work = Promise.resolve(promise).then(
+    (value) => { settled = { value }; notifyLate(value); return value; },
+    (error) => { settled = { error }; notifyLate({ error }); return { error }; },
+  );
+  const result = await Promise.race([work, timeout]);
+  if (result?.timeout) {
+    timedOut = true;
+    // 极窄的窗口：赛跑判超时的同一拍里底层刚好落定，这里补一次
+    if (settled) notifyLate(settled.value ?? { error: settled.error });
+  }
+  return result;
+}
