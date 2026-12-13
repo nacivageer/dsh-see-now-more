@@ -252,7 +252,12 @@ setInterval(() => {
 ### DSH 升级后要重装的依赖
 
 DSH 升级会整体替换它托管的 Python runtime（`resources/runtime/primary-runtime/`），
-**pip 装进那个 runtime 的包会一起消失**。升级后先跑 `node scripts/install-dev.mjs --check`，再按这张表补：
+**pip 装进那个 runtime 的包会一起消失**。升级后先跑两件：
+
+- `npm run check:upgrade` —— 只读自查五件（版本落差 / profile 副本 / 客户端推送 / 悬浮窗 / 单测），
+  红项先修；判不了的（`status` 语义、出图、朗读、听声音、真鼠标）照
+  [docs/升级复验.md](./docs/升级复验.md) 手工核。
+- `node scripts/install-dev.mjs --check` —— 依赖，缺了按这张表补：
 
 | 级别 | 包 | 少了会怎样 |
 |---|---|---|

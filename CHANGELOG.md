@@ -21,9 +21,10 @@
 
 ### Docs
 
-- DSH 支持边界更到 `0.3.0-rc.1`（README / INSTALL）；新增 `docs/升级复验.md` 与
-  `scripts/check-upgrade.mjs`（`npm run check:upgrade`）：升级后先跑复验，没验的项写「未验」，
-  不用「整套」盖过去。
+- DSH 支持边界更到 `0.3.0-rc.1`（README / INSTALL）。
+- 新增 `scripts/check-upgrade.mjs`（`npm run check:upgrade`）与 `docs/升级复验.md`：升级后核五件
+  （版本落差 / profile 副本 / 客户端推送 / 悬浮窗 / 单测），只读、不发输入；判不了的
+  （`status` 语义、出图、朗读、听声音、真鼠标）走手工清单。入口在 README 的「DSH 升级后」小节。
 
 ## [0.1.1-more.70] - 2026-12-11
 
