@@ -179,6 +179,20 @@ class Nop:
     """只用来当 Entry / 焦点对象：不调用任何方法。"""
 
 
+class FakeEntry:
+    """只实现 `_focus_input` 会用到的两个方法。"""
+
+    def __init__(self):
+        self.forced = 0
+        self.cursor = []
+
+    def focus_force(self):
+        self.forced += 1
+
+    def icursor(self, idx):
+        self.cursor.append(idx)
+
+
 def src_between(src, start_marker, end_marker):
     start = src.index(start_marker)
     end = src.index(end_marker, start)
@@ -192,6 +206,32 @@ def test_press_blurs_before_drag():
     assert blur < press.index('self._drag = ('), '拖动赋值之前没有 _blur_input'
     # 拖边缩放要按当前高度算起点：这一支里不能半路收输入框（否则高度先塌 46px）
     assert blur > press.index('self._resize = ('), '缩放分支不该调用 _blur_input'
+
+
+def test_focus_input_expands_even_without_focusin():
+    """Tk 已认为焦点就在 Entry 上时不会再有 FocusIn —— 展开必须由 `_focus_input` 自己补。
+
+    2026-12-13 实报：第一次点能展开，取消聚焦再点就不展开。日志实证的顺序是
+    系统先把焦点还给 Entry（那次 FocusIn 没有 `_input_active`，被拒），ButtonPress
+    随后才置标记 —— 这一次点击永远等不到 FocusIn。
+    """
+    entry = FakeEntry()
+    w = make_win(active=False, focus=entry)
+    w._entry = entry
+    LiveGlass._focus_input(w)
+    assert entry.forced == 1, '没有 focus_force'
+    assert ('expand', True) in w.events, '焦点已在 Entry 上时点击没有展开（等不到 FocusIn）'
+    assert ('border',) in w.events, '补展开之后没有刷白框线'
+    assert w._input_active is True, '_focus_input 没置标记'
+
+
+def test_focus_entry_points_call_ensure_open():
+    src = (ROOT / 'examples' / 'floating-chat' / 'window.py').read_text(encoding='utf-8')
+    focus = src_between(src, '    def _focus_input(self, _e=None):', '    # ---- 改名 ----')
+    assert '_ensure_input_open()' in focus, '_focus_input 里没有补展开'
+    draft = src_between(src, '    def _insert_draft(self, text: str) -> None:',
+                        '    def _layout(self, seed: bool = False) -> None:')
+    assert '_ensure_input_open()' in draft, '_insert_draft 里没有补展开'
 
 
 def test_focus_input_sets_flag_before_focus_force():
@@ -219,6 +259,8 @@ def main():
     check('plain mode skips text adapt', test_plain_mode_skips_text_adapt)
     check('glass mode still adapts', test_glass_mode_still_adapts)
     check('_press blurs before drag', test_press_blurs_before_drag)
+    check('focus_input expands without FocusIn', test_focus_input_expands_even_without_focusin)
+    check('focus entry points call _ensure_input_open', test_focus_entry_points_call_ensure_open)
     check('_focus_input sets flag first', test_focus_input_sets_flag_before_focus_force)
     check('text.adapt has one entry', test_text_adapt_has_one_entry)
     if FAILED:

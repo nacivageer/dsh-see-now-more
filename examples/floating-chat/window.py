@@ -3082,6 +3082,8 @@ class LiveGlass:
                 self._entry.icursor("end")
             except Exception:
                 pass
+        # 焦点可能本来就在 Entry 上（这一次不会再有 FocusIn），展开得自己补
+        self._ensure_input_open()
         self._render_input()
 
     # ---- 改名 ----
@@ -4684,6 +4686,8 @@ class LiveGlass:
             self._entry.icursor("end")
         except Exception:
             pass
+        # 程序插字同样可能「焦点已经在 Entry 上」，一样补一次展开
+        self._ensure_input_open()
         self._render_input()
 
     def _layout(self, seed: bool = False) -> None:
@@ -6926,6 +6930,24 @@ class LiveGlass:
         except Exception:
             self._defer_canvas_size = False
             raise
+
+    def _ensure_input_open(self) -> None:
+        """把输入框摆成「已点进来」的样子：展开 + 白框线。幂等，重复调不晃。
+
+        为什么不能只等 Entry 的 `<FocusIn>`（2026-12-13 实报 + 日志实证）：
+        `focus_force()` 在「Tk 已经认为焦点就在 Entry 上」时**不产生新的 FocusIn**。
+        而窗从非活跃状态被点亮、点进输入框时恰好是这个顺序 —— 系统先把焦点还给
+        Entry（那次 FocusIn 还没有 `_input_active`，被 `_on_input_focus` 拒掉，只排了
+        一个 idle 收尾），紧接着的 ButtonPress 才把标记置 True。于是这一次点击
+        **从来没有展开**：框聚焦了、白框线有了，高度不动；再点也还是不展开，因为
+        焦点一直留在 Entry 上，后面每次点击都不会再有 FocusIn 来触发。
+        用户看到的是「第一次能展开，取消聚焦再聚焦就展不开」（2026-12-13 22:5x 实报）。
+        """
+        try:
+            self._set_input_expanded(True)
+            self._draw_input_border()
+        except Exception as exc:
+            print("input expand failed:", repr(exc), flush=True)
 
     MIC_DOT_ON = "#e05a5a"
     MIC_DOT_OFF = "#6b7686"
