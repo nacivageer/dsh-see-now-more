@@ -2,7 +2,7 @@
  * release-guard.test.mjs — 发版脚本的护栏（`scripts/release.mjs`）。
  *
  * 这个脚本会打 tag、推远端、建**公开** Release，所以护栏必须自己先有测试：
- *   - 版本号白名单（`0.1.1-more.N`，别的一律不发）；
+ *   - 版本号形状（`<复验版本>-more.N`），且前半段必须跟进 README 第一屏；
  *   - 授权文件 fail-closed（缺 / 写坏 / 过期 / allow 不是 true → 拒绝）；
  *   - 默认 dry-run（没有 `--go` 一个字节都不动）；
  *   - `--simulate` 只打印命令。
@@ -20,11 +20,13 @@ import { dirname, join } from 'node:path';
 
 import {
   authPath, buildSteps, changelogSection, compareVersions, readAuth, repoOf, validateVersion,
-  versionRegression,
+  verifiedDshFromReadme, versionRegression,
 } from '../scripts/release.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const VER = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+const README = readFileSync(join(ROOT, 'README.md'), 'utf8');
+const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function runCli(args, env = {}) {
   return spawnSync(process.execPath, [join('scripts', 'release.mjs'), ...args], {
@@ -42,16 +44,31 @@ function tmpAuth(json) {
   return { path: p, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-test('validateVersion：只认 0.1.1-more.N，且三处必须同值', () => {
-  assert.equal(validateVersion('0.1.1-more.46').ok, true);
-  assert.equal(validateVersion('0.1.1-more.46', '0.1.1-more.46').ok, true);
-  for (const bad of ['0.2.0', '0.1.1', '0.1.1-more', '0.1.1-more.46-alpha',
-    '0.1.1-more.x', 'v0.1.1-more.46', '', null, undefined]) {
+test('validateVersion：形状是「复验版本 + more.N」，且前缀必须跟进 README', () => {
+  assert.equal(validateVersion('0.3.0-rc.1-more.73').ok, true);
+  assert.equal(validateVersion('0.3.0-more.1').ok, true);
+  assert.equal(validateVersion('0.3.0-rc.1-more.73', '0.3.0-rc.1-more.73', '0.3.0-rc.1').ok, true);
+  for (const bad of ['0.3.0-rc.1', '0.3.0', '0.3.0-rc.1-more', '0.3.0-rc.1-more.x',
+    'v0.3.0-rc.1-more.73', 'more.73', '', null, undefined]) {
     assert.equal(validateVersion(bad).ok, false, `应拒绝：${bad}`);
   }
-  const mm = validateVersion('0.1.1-more.46', '0.1.1-more.45');
+  // 形状合法但前缀没跟进 README 的复验版本：一样拒（号码不许替没验过的 DSH 站台）
+  const stale = validateVersion('0.1.1-more.46', undefined, '0.3.0-rc.1');
+  assert.equal(stale.ok, false);
+  assert.match(stale.reason, /0\.3\.0-rc\.1/);
+  const mm = validateVersion('0.3.0-rc.1-more.73', '0.3.0-rc.1-more.72', '0.3.0-rc.1');
   assert.equal(mm.ok, false);
   assert.match(mm.reason, /dsh\.plugin\.json/);
+});
+
+test('verifiedDshFromReadme：只认第一屏那行「桌面版 `x.y.z`」', () => {
+  assert.equal(verifiedDshFromReadme(README), '0.3.0-rc.1');
+  const front = (dsh) => `## 先看：能不能装\n\n- **DSH**：桌面版 \`${dsh}\`\n\n## 功能概览\n`;
+  assert.equal(verifiedDshFromReadme(front('0.3.0-rc.1')), '0.3.0-rc.1');
+  assert.equal(verifiedDshFromReadme(front('not-a-version')), null);
+  assert.equal(verifiedDshFromReadme('## 先看：能不能装\n\n没写版本\n\n## 功能概览'), null);
+  assert.equal(verifiedDshFromReadme('## 功能概览\n桌面版 `0.3.0-rc.1`'), null, '不在第一屏就不算');
+  assert.equal(verifiedDshFromReadme(''), null);
 });
 
 const REPOS = ['nacivageer/dsh-see-now-more'];
@@ -117,14 +134,14 @@ test('changelogSection：取到本版、止于下一个二级标题、空段当�
 });
 
 test('buildSteps：六步里的四件事，顺序与参数都对得上（prerelease / TagAtHead）', () => {
-  const steps = buildSteps({ version: '0.1.1-more.46', notesFile: '/tmp/n.md', homedir: 'C:/Users/x' });
+  const steps = buildSteps({ version: '0.3.0-rc.1-more.46', notesFile: '/tmp/n.md', homedir: 'C:/Users/x' });
   const names = steps.map((s) => s.name);
   assert.equal(steps.length, 6);
   assert.match(names[0], /node --test/);
   assert.match(names[1], /selftest-ui/);
-  assert.match(names[2], /git tag v0\.1\.1-more\.46/);
+  assert.match(names[2], /git tag v0\.3\.0-rc\.1-more\.46/);
   assert.match(names[3], /git-push\.ps1 -TagAtHead/);
-  assert.match(names[4], /gh release create v0\.1\.1-more\.46/);
+  assert.match(names[4], /gh release create v0\.3\.0-rc\.1-more\.46/);
   assert.match(names[5], /install-dev/);
 
   const gh = steps[4].args;
@@ -163,7 +180,8 @@ test('CLI --simulate：只打印命令，不跑 git、不问授权', () => {
   const r = runCli(['--simulate'], { DSH_SEE_RELEASE_AUTH: join(tmpdir(), 'nope-see-release.json') });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /simulate/);
-  assert.match(r.stdout, /git tag -a v0\.1\.1-more\./);
+  assert.match(r.stdout, new RegExp(`git tag -a v${esc(VER)}`));
+  assert.match(r.stdout, new RegExp(`gate\\s+dsh\\s+${esc(VER.replace(/-more\.\d+$/, ''))}`));
   assert.match(r.stdout, /gh release create/);
   assert.match(r.stdout, /install-dev\.mjs/);
   assert.ok(!/^\s*\[1\/6\]/m.test(r.stdout), 'simulate 不该开始执行步骤');

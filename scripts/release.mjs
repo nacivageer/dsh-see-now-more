@@ -16,7 +16,9 @@
  *    不加 `--go` 一个字节都不动。
  * 3. 失败/超时：任何一步非零、或回读对不上 → 停、打印「已完成 / 未知」、给恢复命令，**不重试**。
  *    `git-push.ps1` 自己会在直连 / 代理之间换一次，那是它的事，这里不叠第二层。
- * 4. 范围（白名单）：tag 必须匹配 `/^0\.1\.1-more\.\d+$/`；remote 必须指向
+ * 4. 范围（白名单）：tag 必须是 `<README 第一屏写的复验版本>-more.N`（例 `0.3.0-rc.1-more.73`）。
+ *    基准取 README 而不是机器上此刻跑的 DSH —— 换台没复验的机器发版，号码就会替它说谎；
+ *    README 里读不到复验版本同样拒绝（fail-closed）。remote 必须指向
  *    `nacivageer/dsh-see-now-more`；分支必须是 `main`。没有 `--repo` / `--tag` / `--branch`。
  * 5. 结果不明：push 之后 `git ls-remote` 回读、Release 之后 `gh release view` 回读；
  *    回读失败就是「不知道」，不写成成功。
@@ -50,9 +52,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const VERSION_RE = /^0\.1\.1-more\.\d+$/;
+const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-more\.\d+$/;
 const REPO_RE = /nacivageer\/dsh-see-now-more/;
 const BRANCH = 'main';
+
+// README 第一屏到「功能概览」之间：复验过的 DSH 版本就写在这儿（一行「桌面版 `x.y.z`」）
+export const README_FRONT = '## 先看：能不能装';
+export const README_FEATURES = '## 功能概览';
 
 /* ---------------------------------------------------------------- 纯函数（可单测） */
 
@@ -112,9 +118,27 @@ export function repoOf(url) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
-export function validateVersion(version, pluginVersion) {
-  if (!VERSION_RE.test(String(version || ''))) {
-    return { ok: false, reason: `版本号不在白名单形状里（要 0.1.1-more.N）：${version}` };
+/** 从 README 第一屏取「复验过的 DSH 版本」；读不到 / 形状不认识 → null。 */
+export function verifiedDshFromReadme(text) {
+  const s = String(text ?? '');
+  const start = s.indexOf(README_FRONT);
+  const end = s.indexOf(README_FEATURES);
+  if (start < 0 || end <= start) return null;
+  const m = /桌面版 `([^`]+)`/.exec(s.slice(start, end));
+  const version = m ? m[1].trim() : '';
+  return parseVersion(version) ? version : null;
+}
+
+export function validateVersion(version, pluginVersion, verifiedDsh) {
+  const v = String(version || '');
+  if (!VERSION_RE.test(v)) {
+    return { ok: false, reason: `版本号形状不对（要 <复验过的 DSH 版本>-more.N，例 0.3.0-rc.1-more.73）：${version}` };
+  }
+  if (verifiedDsh && !v.startsWith(`${verifiedDsh}-more.`)) {
+    return {
+      ok: false,
+      reason: `号码没跟进复验版本：README 第一屏写的是 ${verifiedDsh}，package.json 是 ${v}`,
+    };
   }
   if (pluginVersion !== undefined && pluginVersion !== version) {
     return { ok: false, reason: `dsh.plugin.json 是 ${pluginVersion}，package.json 是 ${version}` };
@@ -257,7 +281,15 @@ function main() {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const plugin = JSON.parse(readFileSync(join(ROOT, 'dsh.plugin.json'), 'utf8'));
   const version = pkg.version;
-  const v = validateVersion(version, plugin.version);
+
+  const verifiedDsh = verifiedDshFromReadme(readFileSync(join(ROOT, 'README.md'), 'utf8'));
+  if (!verifiedDsh) {
+    refuse([
+      `README「${README_FRONT.slice(3)}」到「${README_FEATURES.slice(3)}」之间读不到「桌面版 \`x.y.z\`」`,
+      '（号码的形状是 <复验过的 DSH 版本>-more.N，这行是第一屏的硬条件，也是六步第 1 步）',
+    ]);
+  }
+  const v = validateVersion(version, plugin.version, verifiedDsh);
   if (!v.ok) refuse([v.reason, '（版本号 / 三处对齐是第 2、3 步，脚本不改它们）']);
   const tag = v.tag;
 
@@ -266,6 +298,7 @@ function main() {
 
   const auth = readAuth(authPath());
   console.log(`gate  version   ${version}  (tag ${tag})`);
+  console.log(`gate  dsh       ${verifiedDsh}（README 第一屏的复验版本，号码的前半段）`);
   console.log(`gate  changelog ${changelog.split(/\r?\n/).length} 行正文`);
   console.log(`gate  auth      ${auth.ok ? 'ok' : 'REFUSED'} — ${auth.reason}`);
 

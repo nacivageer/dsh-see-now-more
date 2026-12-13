@@ -16,6 +16,7 @@ import { join } from 'node:path';
 
 const ROOT = join(import.meta.dirname, '..');
 const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 
 const FRONT = '## 先看：能不能装';
 const FEATURES = '## 功能概览';
@@ -45,4 +46,13 @@ test('README：第一屏的 DSH 版本与「适用范围」同值（限制跟着
   const scope = readme.slice(scopeStart, scopeEnd);
   assert.ok(scope.includes(`\`${m[1]}\``),
     `「适用范围」里没出现 ${m[1]} —— 顶部和适用范围两处版本要同时改`);
+});
+
+test('README：第一屏的 DSH 版本就是包版本号的前半段（号码 = 复验点 + more.N）', () => {
+  const front = readme.slice(readme.indexOf(FRONT), readme.indexOf(FEATURES));
+  const m = front.match(/桌面版 `([^`]+)`/);
+  assert.ok(m, '第一屏没写「桌面版 `x.y.z`」形式的 DSH 版本');
+  const prefix = pkg.version.replace(/-more\.\d+$/, '');
+  assert.equal(m[1], prefix,
+    `package.json 是 ${pkg.version}，第一屏写的是 ${m[1]} —— 号码前半段必须等于复验版本（2026-12-13 定的形状）`);
 });
