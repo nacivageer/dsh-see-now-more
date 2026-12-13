@@ -13951,10 +13951,10 @@ class LiveGlass:
         if mode:
             w0, h0 = self.root.winfo_width(), self.root.winfo_height()
             # 拿不到真实尺寸都别开始缩放：`_motion` / `_release` 里的 `max(MIN_*, …)` 会把异常值
-            # 洗成「合法的小尺寸」，再经 `_save_geometry` 写进配置（2026-12-13 那次「点一下边框就
-            # 缩到 480x420」的嫌疑链，见 docs/决策记录.md 与交接文）。判据只收「还没映射」和
-            # 「尺寸是 Tk 的未映射值 1」这两种：收起态本来就可能比 MIN_H 矮（那时拖边改的是气泡
-            # 封顶高度），按 MIN 拦会把这个正常功能一起废掉。
+            # 洗成「合法的小尺寸」，再经 `_save_geometry` 写进配置 —— 「点一下边框就缩到 480x420」
+            # 那个现象就是这么来的。判据只收「还没映射」和「尺寸是 Tk 的未映射值 1」这两种：
+            # 收起态本来就可能比 MIN_H 矮（那时拖边改的是气泡封顶高度），按 MIN 拦会把这个正常
+            # 功能一起废掉。
             if (not self.root.winfo_ismapped()) or w0 <= 1 or h0 <= 1:
                 print(f"[resize] refuse start size={w0}x{h0} mode={mode} "
                       f"mapped={self.root.winfo_ismapped()}", flush=True)
