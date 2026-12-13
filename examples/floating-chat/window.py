@@ -1295,8 +1295,8 @@ class LiveGlass:
         self._img_cache = {}
         # 选区引用（2026-11-26）：输入草稿里的引用（{text, at}）；v1 只有一个，不进 chat.jsonl
         self._draft_quote = None
-        # chip 命中：整块 (x0,y0,x1,y1) + × 的横向区间 (rx0,rx1)，每次 _render_input 重算
-        self._quote_hit = None
+        # chip 命中在 `_hits` 里占两格（quote = 整块，quote_close = × 那一小块），
+        # 由 `_render_input` 每次重算
         # 正文起画 x（有 chip 时右移；_input_index_at / 点击命中共用）
         self._input_text_x = None
         self._img_pending = {}
@@ -2430,7 +2430,7 @@ class LiveGlass:
             pass
         self._img_refs = {}
         self._draft_quote = None
-        self._quote_hit = None
+        self._hits.clear(("quote", "quote_close"))
         # 展开着某条气泡时发新话：先把它收回来，再贴到底部（2026-11-09 用户要求）。
         # 不收的话画面还钉在展开的那条上，自己刚发的话永远在视口外 —— 展开态把
         # `_scroll_px` 锁在 0（见 `_redraw_feed_layer`），新消息进来也看不见，
@@ -2602,7 +2602,12 @@ class LiveGlass:
     CHIP_CLOSE = "#8e9db2"
 
     def _set_draft_quote(self, text: str) -> None:
-        """气泡右键「引用选中文字」的落点：存草稿、焦点给输入框、光标放开头。"""
+        """气泡右键「引用选中文字」的落点：存草稿、焦点给输入框、光标放末尾。
+
+        光标放**末尾**而不是开头（2026-12-14 改）：引用时常已经打了一半话，放开头会让
+        接下来的输入插到原来那些字前面。草稿为空时 `end` 就等于 0，和原来的行为一样；
+        真要回到开头补一句，点一下 chip 正文那支就是干这个的。
+        """
         raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
         if not raw:
             return
@@ -2614,7 +2619,7 @@ class LiveGlass:
         self._sel = None
         self._focus_input()
         try:
-            self._entry.icursor(0)
+            self._entry.icursor("end")
             self._entry.selection_clear()
         except Exception:
             pass
@@ -2730,7 +2735,7 @@ class LiveGlass:
         if not self._quote_at_start():
             return False
         self._draft_quote = None
-        self._quote_hit = None
+        self._hits.clear(("quote", "quote_close"))
         self._render_input()
         return True
 
@@ -2748,7 +2753,12 @@ class LiveGlass:
         c.delete("inputtext", "inputcursor")
         try:
             text = self._entry.get()
-            focused = self.root.focus_get() is self._entry
+            # 「聚焦」有两条来源：Tk 真把焦点给了 Entry，或者用户明确点进过输入框
+            # （`_input_active`，失焦时由 `_on_input_focus(False)` 清掉）。只看 Tk 焦点
+            # 会在「从自绘菜单里引用」这条路上漏掉：那一刻焦点还在菜单上，光标就不画，
+            # 画面里留着上一次的旧光标 —— 2026-12-14 实报「引用后光标停在 chip 后面」。
+            focused = (self.root.focus_get() is self._entry) or bool(
+                getattr(self, "_input_active", False))
         except Exception:
             text, focused = "", False
         x0, y0, x1, y1, _r = self._geo.input_shape
@@ -2760,8 +2770,13 @@ class LiveGlass:
             chip = self._quote_chip_layout(base, cy, max(60, x1 - base - 16))
             self._draw_quote_chip(chip)
         self._input_text_x = chip["text_x"] if chip else base
-        self._quote_hit = ((chip["rect"] + (chip["close"][0], chip["close"][1]))
-                           if chip else None)
+        if chip:
+            _qx0, _qy0, _qx1, _qy1 = chip["rect"]
+            self._hits.put("quote", (_qx0, _qy0, _qx1, _qy1))
+            self._hits.put("quote_close", (chip["close"][0], _qy0,
+                                           chip["close"][1], _qy1))
+        else:
+            self._hits.clear(("quote", "quote_close"))
         # 隐藏 Entry 跟着正文起点走：输入法候选框不该飘到 chip 左边
         try:
             if getattr(self, "_entry_item", None) is not None:
@@ -2994,7 +3009,9 @@ class LiveGlass:
     def _caret_tick(self) -> None:
         """光标闪烁：只有输入框有焦点才翻；没焦点保持常亮，下次聚焦立刻可见。"""
         try:
-            focused = self._entry is not None and self.root.focus_get() is self._entry
+            focused = self._entry is not None and (
+                self.root.focus_get() is self._entry
+                or getattr(self, "_input_active", False))
         except Exception:
             focused = False
         if focused:
@@ -3111,25 +3128,27 @@ class LiveGlass:
 
     def _input_press(self, e=None):
         """点输入栏：先判引用 chip（× 删引用、其余部分把光标放到开头），再放到点的位置。"""
-        hit = getattr(self, "_quote_hit", None)
-        if e is not None and hit is not None and hit[1] <= e.y <= hit[3]:
-            if hit[4] <= e.x <= hit[5]:
-                self._draft_quote = None
-                self._quote_hit = None
-                self._focus_input()
-                try:
-                    self._entry.icursor(0)
-                except Exception:
-                    pass
-                self._render_input()
-                return "break"
-            if hit[0] <= e.x <= hit[2]:
-                self._focus_input()
-                try:
-                    self._entry.icursor(0)
-                except Exception:
-                    pass
-                return "break"
+        # 2026-12-14 实报「点 chip 正文光标没动」：`_focus_input()` 自己会重画一次，
+        # 但那一笔画在**末尾**；下面 `icursor(0)` 只改 Entry 下标，不重画就还停在末尾。
+        # × 那支有 `_render_input()`，正文这支原来没有 —— 所以只有正文点不动。
+        if e is not None and self._hits.hit("quote_close", e.x, e.y):
+            self._draft_quote = None
+            self._hits.clear(("quote", "quote_close"))
+            self._focus_input()
+            try:
+                self._entry.icursor(0)
+            except Exception:
+                pass
+            self._render_input()
+            return "break"
+        if e is not None and self._hits.hit("quote", e.x, e.y):
+            self._focus_input()
+            try:
+                self._entry.icursor(0)
+            except Exception:
+                pass
+            self._render_input()
+            return "break"
         self._focus_input(e)
 
     def _input_updown(self, delta, extend=False):

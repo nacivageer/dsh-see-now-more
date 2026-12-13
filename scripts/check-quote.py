@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "examples" / "floating-chat"))
 from quote_text import (  # noqa: E402
     format_quote_text, quote_preview, split_quote_blocks,
 )
-from window import LiveGlass as Window  # noqa: E402
+from window import HitMap, LiveGlass as Window  # noqa: E402
 
 
 class FakeFont:
@@ -131,6 +131,7 @@ def test_compose():
 
 def test_parse_and_backspace():
     w = object.__new__(Window)
+    w._hits = HitMap()
     blocks = Window._parse_blocks(w, "> 引文\n\n正文", quote_blocks=True)
     assert blocks[0] == ("q", "引文")
     assert ("text", "\n正文") in blocks
@@ -190,9 +191,50 @@ def test_quote_from_review():
     assert calls == [("quote", "主窗选的")]
 
 
+class _Ev:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def test_chip_click():
+    """点 chip：× 删引用、正文把光标放到开头 —— 两条都得真的重画一次光标。
+
+    2026-12-14 实报「点 chip 正文，光标没动」：`_focus_input()` 自己会重画，那一笔画在
+    末尾；之后的 `icursor(0)` 只改 Entry 下标、不重画，画面上就还停在末尾。× 那支有
+    `_render_input()`，正文这支没有 —— 所以只有正文点不动。
+    """
+    w = object.__new__(Window)
+    w._hits = HitMap()
+    calls = []
+    w._focus_input = lambda *a, **k: calls.append("focus")
+    w._render_input = lambda: calls.append("render")
+
+    class _Entry:
+        def icursor(self, i):
+            calls.append(("icursor", i))
+
+    w._entry = _Entry()
+    w._hits.put("quote", (10, 20, 200, 40))
+    w._hits.put("quote_close", (180, 20, 198, 40))
+
+    # ① 点 chip 正文：光标归零，而且必须重画
+    assert Window._input_press(w, _Ev(60, 30)) == "break"
+    assert calls == ["focus", ("icursor", 0), "render"], calls
+
+    # ② 点 ×：清引用 + 两格一起收掉 + 重画
+    calls.clear()
+    w._draft_quote = {"text": "引文", "at": 0}
+    assert Window._input_press(w, _Ev(190, 30)) == "break"
+    assert w._draft_quote is None
+    assert w._hits.get("quote") is None and w._hits.get("quote_close") is None
+    assert calls == ["focus", ("icursor", 0), "render"], calls
+
+
 def main() -> int:
     for fn in (test_format, test_split, test_preview, test_chip_layout,
-               test_compose, test_parse_and_backspace, test_quote_from_review):
+               test_compose, test_parse_and_backspace, test_quote_from_review,
+               test_chip_click):
         fn()
     print("ok: 引用编码 / chip 几何 / 发送拼装 / 退格删引用 / 回顾窗引用 全过")
     return 0

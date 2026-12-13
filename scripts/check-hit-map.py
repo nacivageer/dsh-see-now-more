@@ -31,7 +31,7 @@ SRC = (ROOT / "examples" / "floating-chat" / "window.py").read_text(encoding="ut
 # 已经迁进 HitMap 的旧属性名（还有一批 list 形状的没迁，见清单）
 GONE = ("_title_tri_rect", "_title_close_rect", "_bind_btn_rect",
         "_collapse_rect", "_jump_rect", "_history_rect",
-        "_bubble_hits", "_btn_hits", "_img_hits", "_notif_img_hits")
+        "_bubble_hits", "_btn_hits", "_img_hits", "_notif_img_hits", "_quote_hit")
 
 
 def method_body(name):
@@ -91,6 +91,10 @@ def main():
     assert menu.count("self._hits.pick(") == 3, (
         "`_img_menu_open` 里 pick 应有 3 处（img / notif_img / bubble），实得 %d"
         % menu.count("self._hits.pick("))
+
+    ipress = method_body("_input_press")
+    assert 'self._hits.hit("quote_close"' in ipress and 'self._hits.hit("quote",' in ipress, (
+        "`_input_press` 里引用 chip 没走 hit(quote_close) / hit(quote)")
 
     toggle = method_body("_toggle_collapse_tk")
     assert 'self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img"))' in toggle, (
