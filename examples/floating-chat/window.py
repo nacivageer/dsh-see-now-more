@@ -566,6 +566,28 @@ class HitMap:
         r = self._r.get(kind)
         return bool(r and r[0] <= x <= r[2] and r[1] <= y <= r[3])
 
+    def set_list(self, kind: str, items):
+        """整批重置一份列表型命中区（每帧重建时用）。"""
+        self._r[kind] = list(items)
+
+    def add(self, kind: str, rect, payload):
+        """往列表型命中区末尾追加一条（保留「边画边记」的写法）。"""
+        cur = self._r.get(kind)
+        if not isinstance(cur, list):
+            cur = self._r[kind] = []
+        cur.append((tuple(rect), payload))
+
+    def pick(self, kind: str, x: int, y: int):
+        """按列表顺序 first-match，返回 `(命中?, 负载)`。
+
+        不能只返回负载：负载本身可以是 None / 空串，而读点对「没命中」和
+        「命中但负载为空」处理不同（按钮那段不判真假，图片那段判）。
+        """
+        for rect, payload in self._r.get(kind) or ():
+            if rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]:
+                return True, payload
+        return False, None
+
     def clear(self, kinds):
         """状态切换时把一整批命中区收掉（收起/隐藏这类，坐标已经对不上）。"""
         for k in kinds:
@@ -1192,10 +1214,9 @@ class LiveGlass:
         self._applied_x = 0
         self._applied_y = 0
         self._bd_sync_pending = False
-        # 收起态「新消息」：当前消息 / 排好的气泡 / 图片点击区
+        # 收起态「新消息」：当前消息 / 排好的气泡（图片点击区在 `_hits` 的 notif_img 里）
         self._notif = None
         self._notif_msg = None
-        self._notif_img_hits = []
         self._notif_scroll = 0           # 气泡内滚动量（px，恒为行高整数倍）
         self._notif_cap_override = None  # 收起态自己拖过高度时，用拖出来的值封顶
         self._bg = None
@@ -1240,10 +1261,8 @@ class LiveGlass:
         # 调试入口：启动时直接展开指定消息（自动化点击在透明窗口上不可靠，见 LOCAL-CHANGES）
         if os.environ.get("DSH_SEE_EXPAND_AT"):
             self._expanded = os.environ["DSH_SEE_EXPAND_AT"]
-        self._btn_hits = []
         # 图片点击放大（2026-11-06）：每次重画气泡时记下「屏幕 rect → src」，
         # 点中就直接开原尺寸预览窗。滚动/重画都会重建，不需要额外失效逻辑。
-        self._img_hits = []
         self._viewer = None
         self._orig_url = {}
         self._orig_busy = set()
@@ -3778,12 +3797,10 @@ class LiveGlass:
             self._notif_scroll = 0
             # 收起后展开态那些点击区全部失效（坐标和现在这扇窗对不上）：
             # 不清掉的话点「新消息」里的图会先命中上一轮气泡的「展开」三角
-            self._btn_hits = []
-            self._img_hits = []
             # `jump` 一并清：「回到最新」只在展开态画，但 `_press` 先判命中再判状态 ——
             # 留着它，收起态里点在预览气泡的那块地方就会去调 `_jump_to_latest`
             # （2026-12-10 实报：底栏被画进气泡正文的来源之一）
-            self._hits.clear(("history", "jump", "collapse"))
+            self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img"))
             # 先换成折叠尺寸的几何，再按它裁上一帧，否则圆角遮罩还是整窗高度
             self._set_geometry(Geometry.for_size(self._geo.width, collapsed_height()))
             _two_win = self._two_window_enabled()
@@ -4268,7 +4285,7 @@ class LiveGlass:
     def _clear_notification(self) -> None:
         self._notif = None
         self._notif_msg = None
-        self._notif_img_hits = []
+        self._hits.set_list("notif_img", [])
         self._notif_scroll = 0
 
     def _hide_notification(self) -> None:
@@ -4340,7 +4357,7 @@ class LiveGlass:
             for i in dead:
                 t._colors.pop(i, None)
                 t._pending.pop(i, None)
-        self._notif_img_hits = []
+        self._hits.set_list("notif_img", [])
         n = getattr(self, "_notif", None)
         if not self._collapsed or not n:
             return
@@ -4388,9 +4405,9 @@ class LiveGlass:
                     try:
                         c.create_image(ix, iy, anchor="nw", image=cut,
                                        tags=("notif",))
-                        self._notif_img_hits.append(
-                            ((ix, iy, ix + cut.width(), iy + cut.height()),
-                             str(seg.get("src") or "")))
+                        self._hits.add("notif_img",
+                                       (ix, iy, ix + cut.width(), iy + cut.height()),
+                                       str(seg.get("src") or ""))
                     except Exception:
                         pass
             y += seg["h"]
@@ -6164,9 +6181,9 @@ class LiveGlass:
         view_top, view_bottom = self._view
         scroll = getattr(self, "_scroll_px", 0)
         self._load_delivered()        # ③ 行内小胶囊的依据（stat 一下，变了才重读）
-        self._btn_hits = []
-        self._img_hits = []
-        self._bubble_hits = []          # 气泡整块 → entry（右键菜单命中用，2026-11-06）
+        self._hits.set_list("btn", [])
+        self._hits.set_list("img", [])
+        self._hits.set_list("bubble", [])   # 气泡整块 → entry（右键菜单命中用，2026-11-06）
         self._hits.put("collapse", None)
         # 文字选择的几何：这次真的画出来的行 + 每行在消息展示文本里的偏移。
         # 只收画出来的行，命中判定才不会选到视口外、看不见的字。
@@ -6287,9 +6304,9 @@ class LiveGlass:
             by1 = by0 + e["body"]
             p0 = max(by0, clip_top)
             p1 = min(by1, view_bottom)
-            # 右键命中区：整条气泡（裁到视口）。和 `_img_hits` 同款，每帧重建。
+            # 右键命中区：整条气泡（裁到视口）。和 `img` 那份同款，每帧重建。
             if p1 > p0 and e["bx1"] > e["bx0"]:
-                self._bubble_hits.append(((e["bx0"], p0, e["bx1"], p1), e))
+                self._hits.add("bubble", (e["bx0"], p0, e["bx1"], p1), e)
             # 一条内容都没露出来的气泡就别画那层壳：滚到边上时只剩底部 6~10px 的
             # 圆角条，看着像一条凭空多出来的横线（2026-11-05 实报"消息区顶上那条线"）
             content_top = by0 + e["text_off"]
@@ -6368,10 +6385,10 @@ class LiveGlass:
                         c.create_image(ix, iy + crop_top, anchor="nw", image=photo,
                                        tags=("bubbles",))
                         # 点击放大：记下实际画出来的 rect（裁剪过的可见部分）
-                        self._img_hits.append(
-                            ((ix, iy + crop_top, ix + photo.width(),
-                              iy + crop_top + photo.height()),
-                             str(seg.get("src") or "")))
+                        self._hits.add("img",
+                                       (ix, iy + crop_top, ix + photo.width(),
+                                        iy + crop_top + photo.height())
+                                       , str(seg.get("src") or ""))
                     except Exception:
                         pass
             # 展开态的「收回」在标题栏（见 `_refresh_chip`）：气泡右下角那个位置
@@ -6392,8 +6409,9 @@ class LiveGlass:
                     except Exception:
                         pass
                     # 三角本身 16×13 太小，点击区放到 32×28（人不用瞄得很准）
-                    self._btn_hits.append(((tri_cx - 16, tri_cy - 14,
-                                            tri_cx + 16, tri_cy + 14), e["key"]))
+                    self._hits.add("btn",
+                                   (tri_cx - 16, tri_cy - 14, tri_cx + 16, tri_cy + 14),
+                                   e["key"])
 
     def _redraw_bubbles(self) -> None:
         """滚动专用：只重建气泡/文字图元，不碰几何、底图和输入框。"""
@@ -6904,7 +6922,7 @@ class LiveGlass:
                 self.text.draw(info["tx"], info["ty"] + li * info["ls"], line,
                                anchor=info["ta"], fill="#edf6ff", size=11, tags=("feed",),
                                shadow=PLATE, adapt=not PLATE)
-        self._btn_hits = []
+        self._hits.set_list("btn", [])
         for info in infos:
             btn = info.get("btn")
             if not btn:
@@ -6919,7 +6937,7 @@ class LiveGlass:
                                fill="#ffffff", size=11, tags=("feed",))
             except Exception:
                 pass
-            self._btn_hits.append(((x0, y0, x1, y1), info.get("key")))
+            self._hits.add("btn", (x0, y0, x1, y1), info.get("key"))
         if not shown:
             slot = self._geo.shapes[0]
             self.text.draw(w // 2, slot[1] + (slot[3] - slot[1]) // 2,
@@ -10555,24 +10573,17 @@ class LiveGlass:
     # 抓起鼠标抓（grab）：点到菜单外面就关，不用管焦点跑哪儿去了。
 
     def _img_menu_open(self, e):
-        src = None
-        for (x0, y0, x1, y1), s in getattr(self, "_img_hits", []):
-            if s and x0 <= e.x <= x1 and y0 <= e.y <= y1:
-                src = s
-                break
-        if src is None:
-            for (x0, y0, x1, y1), s in (getattr(self, "_notif_img_hits", None) or []):
-                if s and x0 <= e.x <= x1 and y0 <= e.y <= y1:
-                    src = s
-                    break
-        if src:
+        hit, src = self._hits.pick("img", e.x, e.y)
+        if hit and not src:
+            hit, src = self._hits.pick("notif_img", e.x, e.y)
+        if hit and src:
             self._show_img_menu(e.x_root, e.y_root, src)
             return
         # 图片之外：落在气泡上就弹气泡菜单（2026-11-06 用户要求）
-        for (x0, y0, x1, y1), ent in getattr(self, "_bubble_hits", []):
-            if x0 <= e.x <= x1 and y0 <= e.y <= y1:
-                self._bubble_menu(e.x_root, e.y_root, ent, allow_quote=True)
-                return
+        hit, ent = self._hits.pick("bubble", e.x, e.y)
+        if hit:
+            self._bubble_menu(e.x_root, e.y_root, ent, allow_quote=True)
+            return
 
     def _show_img_menu(self, x_root, y_root, src: str) -> None:
         items = (("查看", "view"), ("复制图片", "copy"), ("下载图片", "save"))
@@ -13920,20 +13931,20 @@ class LiveGlass:
             self.toggle_collapse()
             return
         # 先看有没有点中气泡上的「展开 / 收回」按钮
-        for (x0, y0, x1, y1), key in getattr(self, "_btn_hits", []):
-            if x0 <= e.x <= x1 and y0 <= e.y <= y1:
-                self._toggle_expand(key)
-                return
+        _hit, key = self._hits.pick("btn", e.x, e.y)
+        if _hit:
+            self._toggle_expand(key)
+            return
         # 点气泡里的图片：原尺寸预览（2026-11-06）
-        for (x0, y0, x1, y1), src in getattr(self, "_img_hits", []):
-            if src and x0 <= e.x <= x1 and y0 <= e.y <= y1:
-                self._open_image(src)
-                return
+        _hit, src = self._hits.pick("img", e.x, e.y)
+        if _hit and src:
+            self._open_image(src)
+            return
         # 收起态「新消息」气泡里的图片：同样原尺寸预览
-        for (x0, y0, x1, y1), src in getattr(self, "_notif_img_hits", []) or []:
-            if src and x0 <= e.x <= x1 and y0 <= e.y <= y1:
-                self._open_image(src)
-                return
+        _hit, src = self._hits.pick("notif_img", e.x, e.y)
+        if _hit and src:
+            self._open_image(src)
+            return
         # 「回到最新」（2026-11-06 用户要求 ②）
         if self._hits.hit("jump", e.x, e.y):
             self._jump_to_latest()

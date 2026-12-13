@@ -190,8 +190,8 @@ def test_source_guards():
     assert 'self._hits.put("history"' in bar and 'self._hits.put("jump"' in bar, \
         "`_draw_history_bar` 收起/清命中区那两行没了"
     toggle = src(Window._toggle_collapse_tk)
-    assert 'self._hits.clear(("history", "jump", "collapse"))' in toggle, \
-        "收起时没一次收掉三样命中区"
+    assert 'self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img"))' in toggle, \
+        "收起时没一次收掉那几样命中区"
     for name in ("_scroll_by", "_redraw_bubbles", "_jump_to_latest"):
         body = src(getattr(Window, name))
         assert '_collapsed' in body, "%s 少了收起判据" % name

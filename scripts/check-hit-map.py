@@ -30,7 +30,8 @@ SRC = (ROOT / "examples" / "floating-chat" / "window.py").read_text(encoding="ut
 
 # 已经迁进 HitMap 的旧属性名（还有一批 list 形状的没迁，见清单）
 GONE = ("_title_tri_rect", "_title_close_rect", "_bind_btn_rect",
-        "_collapse_rect", "_jump_rect", "_history_rect")
+        "_collapse_rect", "_jump_rect", "_history_rect",
+        "_bubble_hits", "_btn_hits", "_img_hits", "_notif_img_hits")
 
 
 def method_body(name):
@@ -79,9 +80,21 @@ def main():
     for kind in ("title_close", "title_tri", "jump", "history", "collapse", "setbtn"):
         assert 'self._hits.hit("%s"' % kind in press, "`_press` 少了 hit(%s)" % kind
 
+    assert press.count("self._hits.pick(") == 3, (
+        "`_press` 里 pick 应有 3 处（btn / img / notif_img），实得 %d"
+        % press.count("self._hits.pick("))
+
+    for lst in ("btn", "img", "bubble"):
+        assert 'self._hits.set_list("%s"' % lst in method_body("_paint_bubbles"), (
+            "`_paint_bubbles` 没有 set_list(%s) —— 每帧重建的列表必须整批重置" % lst)
+    menu = method_body("_img_menu_open")
+    assert menu.count("self._hits.pick(") == 3, (
+        "`_img_menu_open` 里 pick 应有 3 处（img / notif_img / bubble），实得 %d"
+        % menu.count("self._hits.pick("))
+
     toggle = method_body("_toggle_collapse_tk")
-    assert 'self._hits.clear(("history", "jump", "collapse"))' in toggle, (
-        "`_toggle_collapse_tk` 收起时没有用 clear 一次收掉三样")
+    assert 'self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img"))' in toggle, (
+        "`_toggle_collapse_tk` 收起时没有用 clear 一次收掉那几样")
 
     bar = method_body("_draw_history_bar")
     assert 'self._hits.put("history"' in bar and 'self._hits.put("jump"' in bar, (

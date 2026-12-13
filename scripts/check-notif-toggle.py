@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples" / "floating-chat"))
 
 from window import (  # noqa: E402
-    LiveGlass as Window, collapsed_height, notify_bubble_enabled,
+    HitMap, LiveGlass as Window, collapsed_height, notify_bubble_enabled,
 )
 
 KEY = "collapsedBubble"
@@ -52,6 +52,7 @@ def make_window(path):
     w.fonts = FakeFonts()
     w._settings = None
     w._collapsed = True
+    w._hits = HitMap()
     w._notif = None
     w._notif_msg = None
     w._shown = []
@@ -162,7 +163,7 @@ def test_hide_restores_bar():
     w._notif = {"bubble": (20, 86, 460, 300)}
     w._notif_msg = {"role": "assistant", "text": "旧气泡"}
     w._notif_scroll = 12
-    w._notif_img_hits = []
+    w._hits = HitMap()
     w._geo = types.SimpleNamespace(width=480, height=900)
     w._x, w._y = 30, 40
     w._sync_pos = lambda: None
