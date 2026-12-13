@@ -1302,6 +1302,19 @@ export function createPipeline(opts = {}) {
          */
         const area = lastKeptBuf ? changedArea(lastKeptBuf, lastSeen.buf) : null;
         if (lastSeen.buf) lastKeptBuf = lastSeen.buf;
+        /**
+         * **去重基准与最小间隔基准也要跟着走**：这条路径绕过了 `keep()`，以前只更新了
+         * `lastKeptBuf`，于是强制帧之后的下一次比较仍拿更早那张帧作基准 ——
+         * HSV 去重会误判（该丢的没丢），`markMinGap` / `silentFloor` 的时间判断也会
+         * 按旧帧算（插话后很快又补一张 floor）。
+         * `lastKeepT` / `gapEwma` / `stats.kept` **故意不动**：强制出图不是自动采样的节奏，
+         * 计进去会把"每多少秒留一帧"的统计和退避算歪。
+         */
+        if (lastSeen.hsv) {
+          lastKeptHsv ??= new Float32Array(lastSeen.hsv.length);
+          lastKeptHsv.set(lastSeen.hsv);
+        }
+        lastBound = lastSeen.t;
         frames.push({
           t: lastSeen.t, buf: lastSeen.buf, via: why === 'user' ? 'user' : 'now', level: lv,
           tier: applyStrategy([lv], o.strategy)[0],
