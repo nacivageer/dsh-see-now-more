@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples" / "floating-chat"))
 
 from window import (  # noqa: E402
-    LiveGlass as Window, keep_on_top_enabled,
+    LiveGlass as Window, keep_on_top_enabled, topmost_reassert_allowed,
 )
 
 KEY = "keepOnTop"
@@ -69,6 +69,7 @@ def make_window(path):
     w._viewer_alive = lambda: False
     w._dialog_alive = lambda: False
     w._hwnd_root = lambda: 0
+    w._ime_composing = lambda: False  # 组字探测要真 IME 上下文，壳里给它个常量
     return w
 
 
@@ -118,6 +119,18 @@ def setting_row(key):
         if row[0] == key:
             return row
     raise AssertionError("设置页里没有 %r 这一行" % key)
+
+
+def test_topmost_gate():
+    """组字期间不许顶回 topmost（2026-12-13：候选框被主窗压掉一截）。"""
+    ok = dict(want=True)
+    assert topmost_reassert_allowed(**ok) is True
+    assert topmost_reassert_allowed(want=False) is False
+    # 组字中：跳过这一拍，候选框才能浮在上面
+    assert topmost_reassert_allowed(want=True, composing=True) is False
+    # 原有守卫一条都不能被这次改动破坏
+    for flag in ("hidden", "collapsed", "viewer", "menu", "settings", "dialog"):
+        assert topmost_reassert_allowed(want=True, **{flag: object()}) is False, flag
 
 
 def test_pure_gate():
@@ -337,6 +350,7 @@ def test_source_guard():
 
 
 def main():
+    test_topmost_gate()
     test_pure_gate()
     test_row_shape()
     test_source_guard()
