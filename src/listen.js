@@ -1119,6 +1119,16 @@ export function createListener({
   let transcriber = injected;
   let lastSegAt = 0;
   let total = 0;
+  /**
+   * 转写积压时被丢掉的整句段（`drain()` 里只留最新 40 段）。
+   *
+   * **丢就是真的没了**：那些 wav 删掉之后不会再转写，用户说过的话没有任何回调。
+   * 以前这一步是静默的，status 里看不出"少了台词是因为被扔了" —— 记数是为了让它可见，
+   * 策略（留 40 段）没变：不给磁盘无限堆，也不让转写服务一恢复就转一整晚的旧音频。
+   */
+  let droppedSegs = 0;
+  let droppedLastAt = null;
+  let droppedLastN = 0;
   /** 最近一句的延迟：从**句首**到**进了台词缓冲**（毫秒）。status 里直接看得见。 */
   let lastLineLagMs = null;
   /** 临时快照（`partial`）转成功过几次 —— 用来判断"边说边出"到底有没有在干活 */
@@ -1224,6 +1234,11 @@ export function createListener({
       audioEvents: events.state(),
       /** 覆盖率账（人声时长里被字盖住的比例）；没有声学帧或没台词时为 null */
       coverage,
+      /**
+       * 转写积压被丢掉的段。`count` = 本次进程累计，`lastN` / `lastAt` = 最近一次。
+       * `count > 0` 就说明有台词是从这里没的，不必再猜"是不是它没听清"。
+       */
+      dropped: { count: droppedSegs, lastN: droppedLastN, lastAt: droppedLastAt },
     };
   }
 
@@ -1323,11 +1338,19 @@ export function createListener({
       let segs = names
         .filter((n) => /^seg-\d+\.wav$/.test(n))
         .sort((a, b) => Number(a.slice(4, -4)) - Number(b.slice(4, -4)));
-      // 转写长期不通时目录会堆 —— 只留最新的 40 段，老的直接扔
+      // 转写长期不通时目录会堆 —— 只留最新的 40 段，老的直接扔。
+      // **扔之前先让它可见**：这些段永远不会再转写，等于用户的话被丢掉；
+      // 静默删除会让"少了几句台词"看起来像识别质量差，而不是队列在丢东西。
       if (segs.length > 40) {
-        for (const old of segs.slice(0, segs.length - 40)) {
+        const dropped = segs.slice(0, segs.length - 40);
+        for (const old of dropped) {
           try { unlinkSync(join(audioDir, old)); } catch { /* 删不掉算了 */ }
         }
+        droppedSegs += dropped.length;
+        droppedLastN = dropped.length;
+        droppedLastAt = Date.now();
+        log(`[listen] 转写积压：丢掉最老的 ${dropped.length} 段（累计 ${droppedSegs} 段）`
+          + `，丢弃区间 ${dropped[0]} … ${dropped[dropped.length - 1]} —— 这些台词不会再转写`);
         segs = segs.slice(-40);
       }
       const lives = names.filter((n) => /^live-\d+\.wav$/.test(n));
