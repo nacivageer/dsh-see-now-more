@@ -1507,6 +1507,7 @@ class LiveGlass:
         的 overlay 做得到）；无边框窗口化 / 有边框窗口下这条看门狗有效。
         """
         try:
+            self._ime_cand_seen = False
             want = keep_on_top_enabled(self._settings_cached())
             if getattr(self, "_strip_active", False):
                 if bool(want) != bool(getattr(self, "_topmost_on", True)):
@@ -1548,30 +1549,120 @@ class LiveGlass:
                         and not getattr(self, "_settings", None)
                         and not self._dialog_alive()):
                     hwnd = self._hwnd_root()
-                    if hwnd:
-                        user32 = ctypes.windll.user32
-                        user32.SetWindowPos.argtypes = [
-                            wintypes.HWND, wintypes.HWND,
-                            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                            wintypes.UINT,
-                        ]
-                        user32.SetWindowPos.restype = wintypes.BOOL
-                        # HWND_TOPMOST=-1；SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE
-                        user32.SetWindowPos(
-                            wintypes.HWND(hwnd), wintypes.HWND(-1), 0, 0, 0, 0,
-                            0x0001 | 0x0002 | 0x0010)
-                    self.root.attributes("-topmost", True)
-                    self.root.lift()
-                    self._topmost_on = True
+                    if self._ime_candidate_hwnd(hwnd):
+                        # 组字期间**什么都不做**：不重设 Tk 的 `-topmost` / `lift()`，
+                        # 也不去动候选窗。2026-12-13 一晚上试出来的三条（都有采样/日志）：
+                        #  · 提候选窗：输入法当场把它改回去（90 秒实验 140 次全 `above=False`），
+                        #    两边来回抢 = 用户看到的「候选框在闪」；
+                        #  · 把主窗挂到候选窗下方：`SetWindowPos` 返回 True，但顺序纹丝不动
+                        #    （256 帧采样，`cand_prev` 一次都不是主窗）—— 空转；
+                        #  · 干脆不碰：不闪了，候选框照常可读。
+                        # 根因是 Tk 的 restack 排在 idle 里，每拍都会把主窗顶回带首，
+                        # 那 ~1Hz 的顶才是闪的来源。所以这一支只留「别顶」。
+                        self._topmost_on = True
+                    else:
+                        if hwnd:
+                            user32 = ctypes.windll.user32
+                            user32.SetWindowPos.argtypes = [
+                                wintypes.HWND, wintypes.HWND,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                wintypes.UINT,
+                            ]
+                            user32.SetWindowPos.restype = wintypes.BOOL
+                            # HWND_TOPMOST=-1；SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE
+                            user32.SetWindowPos(
+                                wintypes.HWND(hwnd), wintypes.HWND(-1), 0, 0, 0, 0,
+                                0x0001 | 0x0002 | 0x0010)
+                        self.root.attributes("-topmost", True)
+                        self.root.lift()
+                        self._topmost_on = True
         except Exception as exc:
             # 每 800ms 一次，出错不能刷屏；但第一次必须留痕（日志见 see-now-window.log）
             if not getattr(self, "_top_err_logged", False):
                 self._top_err_logged = True
                 print("keep_on_top error", exc, flush=True)
         try:
-            self.root.after(800, self._keep_on_top)
+            # 组字期间候选框在，就把节拍提到 120ms：800ms 一拍的话，每段组字头一下
+            # 敲下去到主窗让开之间最长要等 0.8 秒，用户看到的就是「第一行被压着」。
+            self.root.after(120 if getattr(self, "_ime_cand_seen", False) else 800,
+                            self._keep_on_top)
         except Exception:
             pass
+
+    @staticmethod
+    def _pick_ime_candidate(rows, main_rect, me):
+        """从顶层窗快照里挑出「输入法候选框」那一个（挑不到返回 0）。
+
+        `rows` 每行是 `(hwnd, pid, visible, ex_style, rect)`，`rect` = (l, t, r, b)；
+        `me` 是本进程 pid。纯函数，单测直接喂假数据。
+
+        为什么不用类名：候选窗是输入法**建在我们进程里**的（实测同 pid），类名是
+        搜狗的 `SoPY_Comp`，写死类名等于只支持搜狗（微软拼音未测）。这里只用可观测特征：
+        同一进程、不是主窗、可见、`WS_EX_TOPMOST`、和主窗矩形相交。
+        同进程里还挂着一批 `SoPY_Hint` / `SoPY_UI` 辅助窗，它们要么不可见、要么不是
+        topmost，都会被这几条挡掉（2026-12-13 采样，28/28 帧）。
+        """
+        ml, mt, mr, mb = main_rect
+        for hwnd, pid, vis, ex, rect in rows:
+            if not hwnd:
+                continue
+            if pid != me:
+                continue
+            if not vis:
+                continue
+            if not (ex & 0x8):          # WS_EX_TOPMOST
+                continue
+            l, t, r, b = rect
+            if r - l <= 0 or b - t <= 0:
+                continue
+            if min(r, mr) - max(l, ml) <= 0 or min(b, mb) - max(t, mt) <= 0:
+                continue
+            return int(hwnd)
+        return 0
+
+    def _ime_candidate_hwnd(self, main_hwnd) -> int:
+        """采一次本进程的顶层窗，交给 `_pick_ime_candidate` 挑（找不到返回 0）。"""
+        try:
+            u = _u
+            u.IsWindowVisible.argtypes = [wintypes.HWND]
+            u.IsWindowVisible.restype = wintypes.BOOL
+            u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            u.GetWindowRect.restype = wintypes.BOOL
+            u.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                   ctypes.POINTER(wintypes.DWORD)]
+            u.GetWindowThreadProcessId.restype = wintypes.DWORD
+            u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+            u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            me = os.getpid()
+            main = int(main_hwnd)
+            mr = wintypes.RECT()
+            if not u.GetWindowRect(wintypes.HWND(main), ctypes.byref(mr)):
+                return 0
+            main_rect = (mr.left, mr.top, mr.right, mr.bottom)
+            rows = []
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def visit(hwnd, _lparam):
+                h = int(hwnd)
+                if h == main:
+                    return True
+                pid = wintypes.DWORD()
+                u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value != me:
+                    return True
+                r = wintypes.RECT()
+                ok = u.GetWindowRect(hwnd, ctypes.byref(r))
+                rows.append((h, pid.value, bool(u.IsWindowVisible(hwnd)),
+                             int(u.GetWindowLongPtrW(hwnd, -20)),   # GWL_EXSTYLE
+                             (r.left, r.top, r.right, r.bottom) if ok else (0, 0, 0, 0)))
+                return True
+
+            u.EnumWindows(visit, 0)
+            cand = self._pick_ime_candidate(rows, main_rect, me)
+            self._ime_cand_seen = bool(cand)
+            return cand
+        except Exception:
+            return 0
 
     def _apply_topmost(self, on: bool) -> None:
         """把主窗放进 / 移出 topmost 带（设置页点一下立即生效，不用重开窗）。
