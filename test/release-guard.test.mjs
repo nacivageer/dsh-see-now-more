@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 import {
-  authPath, buildSteps, changelogSection, readAuth, repoOf, validateVersion,
+  authPath, buildSteps, changelogSection, compareVersions, readAuth, repoOf, validateVersion,
+  versionRegression,
 } from '../scripts/release.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -177,4 +178,32 @@ test('CLI 参数：不认识的参数直接退 2，不当成 --go', () => {
 test('版本线守卫：package.json 的版本必须在白名单形状里（否则脚本永远发不出去）', () => {
   const v = validateVersion(VER);
   assert.equal(v.ok, true, `package.json 现在是 ${VER}`);
+});
+
+test('compareVersions：核心段 / 预发布段 / -more.N 的数字都按 semver 比', () => {
+  const lt = (a, b) => assert.equal(compareVersions(a, b), -1, `${a} 应低于 ${b}`);
+  lt('0.1.1-more.9', '0.1.1-more.72');
+  lt('0.1.1-more.72', '0.1.1-more.73');
+  lt('0.1.1-more.999', '0.2.0-more.1');
+  lt('0.2.2-rc.5-more.80', '0.3.0-rc.1-more.74');
+  lt('0.3.0-alpha.1-more.9', '0.3.0-rc.1-more.1');
+  lt('0.3.0-rc.1-more.1', '0.3.0-rc.2-more.1');
+  lt('0.3.0-rc.1-more.1', '0.3.0'); // 预发布低于同号正式版
+  assert.equal(compareVersions('0.1.1-more.72', '0.1.1-more.72'), 0);
+  assert.equal(compareVersions('v0.1.1-more.72', '0.1.1-more.72'), 0);
+  assert.equal(compareVersions('0.1.1-more.72', '0.1.1-more.9'), 1);
+  assert.equal(compareVersions('not-a-version', '0.1.1-more.72'), null);
+  assert.equal(compareVersions('', '0.1.1-more.72'), null);
+});
+
+test('versionRegression：拿「按时间最新的 tag」当基准，比它低才提醒', () => {
+  // 有意回退过的形状：v0.2.0-more.1 数值更大但更早，基准必须是时间最新的 .72
+  const tags = ['v0.1.1-more.72', 'v0.1.1-more.71', 'v0.2.0-more.1'];
+  assert.equal(versionRegression('0.1.1-more.73', tags), null, '往前走不该提醒');
+  assert.equal(versionRegression('0.1.1-more.72', tags), null, '相等不算低（tag 已存在会另拦）');
+  const reg = versionRegression('0.3.0-alpha.1-more.9', ['v0.3.0-rc.1-more.74']);
+  assert.ok(reg, '比上一个 tag 低要提醒');
+  assert.equal(reg.prev, '0.3.0-rc.1-more.74');
+  assert.equal(versionRegression('0.1.1-more.73', []), null, '没有 tag 不提醒');
+  assert.equal(versionRegression('0.1.1-more.73', ['vfoo', 'v1.0']), null, '不是版本号的 tag 跳过');
 });

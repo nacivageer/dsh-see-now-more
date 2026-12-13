@@ -23,6 +23,11 @@
  * 6. 撤销：末尾打印三条撤销命令；**Release 一旦公开推出去就撤不回来**（别人可能已经收到
  *    Watch / RSS 通知），这一项标 irreversible。
  *
+ * **提醒（不拦）**：`package.json` 的版本比「按创建时间最新的 tag」低时打一行 `WARN` ——
+ * 号码故意回退过一次（`v0.2.0-more.1` → `0.1.1-more.N`），所以只提醒不拒绝；基准按**时间**
+ * 取上一个 tag，不按数值最大（按最大值会永远拿 `v0.2.0-more.1` 当基准、每版都误报）。
+ * 2026-12-13 定：这条防的是「装回老 DSH 又在那上面发版」，拦住反而挡住有意的回退。
+ *
  * 双条件（约束 3）：`--go` **且** `~/.dsh/see-now-release.json` 里
  * `{"allow": true, "until": "YYYY-MM-DD", "repos": ["nacivageer/dsh-see-now-more"]}`，
  * `until` 未过期、且 `repos` 含本仓。缺 / 过期 / 写坏 / 没写范围 → 拒绝执行（fail-closed）。
@@ -115,6 +120,67 @@ export function validateVersion(version, pluginVersion) {
     return { ok: false, reason: `dsh.plugin.json 是 ${pluginVersion}，package.json 是 ${version}` };
   }
   return { ok: true, tag: `v${version}` };
+}
+
+const VERSION_PARSE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function parseVersion(text) {
+  const m = VERSION_PARSE.exec(String(text ?? '').trim());
+  if (!m) return null;
+  const pre = m[4] ? m[4].split('.') : [];
+  if (pre.some((id) => id === '')) return null;
+  return { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre };
+}
+
+/**
+ * 按 semver 比两个版本号：`-1` 低 / `0` 同 / `1` 高 / `null` 形状不认识。
+ *
+ * 只比优先级，不比 build metadata（`+…` 本来就参与不了排序）。`-more.N` 落在预发布段里，
+ * 于是 `0.1.1-more.9 < 0.1.1-more.72`（数字逐段比）、`0.1.1-more.N < 0.1.1`（预发布低于正式版）。
+ */
+export function compareVersions(a, b) {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa.core[i] !== pb.core[i]) return pa.core[i] < pb.core[i] ? -1 : 1;
+  }
+  if (!pa.pre.length && !pb.pre.length) return 0;
+  if (!pa.pre.length) return 1;
+  if (!pb.pre.length) return -1;
+  const n = Math.min(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < n; i += 1) {
+    const x = pa.pre[i];
+    const y = pb.pre[i];
+    const nx = /^\d+$/.test(x);
+    const ny = /^\d+$/.test(y);
+    if (nx && ny) {
+      if (Number(x) !== Number(y)) return Number(x) < Number(y) ? -1 : 1;
+    } else if (nx !== ny) {
+      return nx ? -1 : 1; // 数字标识符优先级低于字母
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  if (pa.pre.length === pb.pre.length) return 0;
+  return pa.pre.length < pb.pre.length ? -1 : 1;
+}
+
+/**
+ * 「这次的号码比上一个 tag 低吗」——`tagsNewestFirst` 要给 `git for-each-ref --sort=-creatordate`
+ * 的顺序（新的在前），不是 `git tag` 的字典序。不是版本号的 tag 跳过。
+ *
+ * 返回 `null` = 不用提醒（没得比 / 形状不认识 / 不比上一个低）。
+ */
+export function versionRegression(version, tagsNewestFirst) {
+  const list = Array.isArray(tagsNewestFirst) ? tagsNewestFirst : [];
+  const prev = list
+    .map((t) => String(t).trim().replace(/^v/, ''))
+    .find((t) => VERSION_PARSE.test(t));
+  if (!prev) return null;
+  const cmp = compareVersions(version, prev);
+  if (cmp === null || cmp >= 0) return null;
+  return { version, prev };
 }
 
 /** 从 CHANGELOG 取某版本那一段（到下一个 `## [` 为止）。取不到 / 空段 → null。 */
@@ -241,6 +307,16 @@ function main() {
 
   const exists = run('git', ['tag', '-l', tag]);
   if (exists.out.trim()) refuse([`本地已经有 ${tag}，别再打一次（版本号要往前走）`]);
+
+  // 号码往回走：只提醒，不拒绝（真回退时号码就该变小，拦住等于让有意的回退发不出去）
+  const tags = run('git', ['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)', 'refs/tags']);
+  if (tags.code === 0) {
+    const reg = versionRegression(version, tags.out.split(/\r?\n/));
+    if (reg) {
+      console.log(`WARN  版本 ${reg.version} 比上一个 tag v${reg.prev} 低：`
+        + '前缀比上一个 tag 还低，确认是在老 DSH 上发版（不拦，照流程往下走）');
+    }
+  }
 
   console.log(`gate  git       ${BRANCH} / clean / origin ok / ${tag} 不存在`);
 
