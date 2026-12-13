@@ -686,12 +686,13 @@ async function openWindowOnce({ force = false, log = () => {}, settleMs = 700, s
   }
 
   // 脚本 + 解释器都确认可用，才动旧窗（force、或 pid 还在但心跳过期才会走到这儿）
+  // **杀之前验身份**（P0-4 的另一半）：以前这里只按 pid 文件直接 kill，pid 被别的程序
+  // 复用时重开一次就杀掉无关进程；判据与 `closeWindow()` 同一条 —— 命令行里有
+  // `window.py` 才杀；读不到命令行按"不确定"处理，只清 pid 文件不杀。
   try {
     const old = Number(readFileSync(pidPath(), 'utf8').trim());
     if (Number.isInteger(old) && old > 0 && old !== process.pid) {
-      try { process.kill(old); } catch { /* 已经没了 */ }
-      // 杀完把 pid 文件清掉：否则 spawnViaTask 会把它当成"正在启动的窗"（P2-4）
-      try { unlinkSync(pidPath()); } catch { /* 本来就没有 */ }
+      killStaleWindowPid({ pid: old, log });
     }
   } catch { /* 没有 pid 文件，正常首次启动 */ }
 
@@ -826,6 +827,43 @@ export function readProcessCommandLine(pid, {
   }
   const r = exec('ps', ['-p', String(id), '-o', 'command=']);
   return String(r?.stdout ?? '').trim() || null;
+}
+
+/**
+ * 清掉「上一扇窗」留下的 pid：**先验身份，再决定杀不杀**。开窗路径与关窗路径共用一套判据。
+ *
+ * 为什么要有它：pid 会被系统复用。开窗前如果只按 pid 文件里的数字直接 `kill`，
+ * 上一扇窗早就退出、pid 恰好被别的程序（浏览器、别的 python 脚本）拿走时，
+ * 重开一次悬浮窗就杀掉一个无关进程。判据和 `closeWindow()` 一致 —— 命令行里含
+ * `window.py` 才杀；读不到命令行按"不确定"处理，不杀。
+ *
+ * 与 `closeWindow()` 的唯一区别：**这里无论杀没杀都删 pid 文件**。开窗流程里那份
+ * pid 文件已经是过期的，留着会被 `spawnViaTask` 当成"已经有一个窗在启动"而卡住重开
+ * （P2-4）；关窗流程保留它是为了下次还能按它再验一次身份。
+ *
+ * @returns {'killed'|'not-ours'|'skipped'}
+ */
+export function killStaleWindowPid({
+  pid,
+  pidFile = pidPath(),
+  cmdlineOf = (id) => readProcessCommandLine(id),
+  kill = process.kill,
+  unlink = unlinkSync,
+  log = () => {},
+} = {}) {
+  const id = Number(pid);
+  if (!Number.isInteger(id) || id <= 0 || id === process.pid) return 'skipped';
+  const cmd = cmdlineOf(id);
+  if (cmd && /window\.py/i.test(cmd)) {
+    try { kill(id); } catch { /* 已经没了 */ }
+    try { unlink(pidFile); } catch { /* 本来就没有 */ }
+    return 'killed';
+  }
+  log(cmd
+    ? `[window] 旧 pid ${id} 不是 window.py（${String(cmd).slice(0, 120)}），不杀（只清 pid 文件）`
+    : `[window] 旧 pid ${id} 的命令行读不到，不杀（只清 pid 文件）`);
+  try { unlink(pidFile); } catch { /* 本来就没有 */ }
+  return 'not-ours';
 }
 
 /**
