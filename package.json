@@ -1,6 +1,6 @@
 {
   "name": "dsh-see-now-more",
-  "version": "0.3.0-rc.1-more.75",
+  "version": "0.3.0-rc.1-more.76",
   "description": "Chat with DSH like an IM while it watches your screen: token-efficient screen sampling, a floating chat window, barge-in messages.",
   "keywords": [
     "dsh",
