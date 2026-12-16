@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh');
@@ -41,7 +41,7 @@ const fmtAt = (ms) => {
 };
 
 /** 版本比较：只认 `x.y.z[-pre.N]` 的形状，认不出返回 null。 */
-function parseVersion(v) {
+export function parseVersion(v) {
   const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(v || ''));
   if (!m) return null;
   return { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split('.') : [] };
@@ -74,7 +74,7 @@ function cmpPre(a, b) {
   return 0;
 }
 
-function cmpVersion(a, b) {
+export function cmpVersion(a, b) {
   const pa = parseVersion(a);
   const pb = parseVersion(b);
   if (!pa || !pb) return null;
@@ -85,7 +85,7 @@ function cmpVersion(a, b) {
 }
 
 /** 升级指南索引：每个 `## v<T>` 一节，表行第一列是条目名。 */
-function guideSections(md) {
+export function guideSections(md) {
   const out = [];
   let cur = null;
   for (const line of md.split(/\r?\n/)) {
@@ -100,10 +100,14 @@ function guideSections(md) {
     if (!line2.startsWith('| ')) continue;
     const cells = line2.split('|').map((s) => s.trim());
     if (cells.length < 6) continue;
-    const name = /^`([^`]+)`/.exec(cells[1]);
-    if (!name) continue;
+    // 表头与分隔行：分隔行的第二格只有短横线；表头是字面量 `Item`。
+    if (/^-+$/.test(cells[1]) || cells[1] === 'Item') continue;
+    // 条目名有的带反引号（取引号里那段），有的是纯文本（rc.1 / rc.2 的指南就是）。
+    // 2026-12-16 前这里只认反引号，这类表一条都数不出来，还会报「没有破坏项」。
+    const bare = cells[1].replace(/^`([^`]+)`.*$/, '$1');
+    if (!bare) continue;
     // 第三列是中文摘要（表格：条目 / English / 摘要 / 两个链接）
-    cur.items.push({ item: name[1], summary: cells[3] || cells[2] || '' });
+    cur.items.push({ item: bare, summary: cells[3] || cells[2] || '' });
   }
   return out;
 }
@@ -207,6 +211,7 @@ function checkGuideDelta(state, recorded, running) {
     + 'textToSpeech / speechToText / attachments / client / session/event';
   let shown = 0;
   for (const s of inRange) {
+    if (!s.items.length) continue; // 没有条目的节不报 TODO（解析为空也不该冒出一条「0 条」的假待核）
     add('todo', `指南 v${s.version}`, `${s.items.length} 条（用到的面：${surfaces}）`);
     for (const it of s.items) {
       if (shown >= 60) break;
@@ -359,4 +364,5 @@ function main() {
   process.exit(count('fail') ? 1 : 0);
 }
 
-main();
+const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+if (isMain) main();
