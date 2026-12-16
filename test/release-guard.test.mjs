@@ -62,7 +62,7 @@ test('validateVersion：形状是「复验版本 + more.N」，且前缀必须�
 });
 
 test('verifiedDshFromReadme：只认第一屏那行「桌面版 `x.y.z`」', () => {
-  assert.equal(verifiedDshFromReadme(README), '0.3.0-rc.2');
+  assert.equal(verifiedDshFromReadme(README), '0.3.0-rc.3');
   const front = (dsh) => `## 先看：能不能装\n\n- **DSH**：桌面版 \`${dsh}\`\n\n## 功能概览\n`;
   assert.equal(verifiedDshFromReadme(front('0.3.0-rc.1')), '0.3.0-rc.1');
   assert.equal(verifiedDshFromReadme(front('not-a-version')), null);
