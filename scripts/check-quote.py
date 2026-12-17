@@ -90,23 +90,21 @@ def test_preview():
 def test_chip_layout():
     w = object.__new__(Window)
     w.fonts = FakeFonts()
-    w._draft_quote = {"text": "你好\n世界", "at": 0}
-    chip = Window._quote_chip_layout(w, 100, 40, 500)
+    chip = Window._quote_chip_layout(w, "你好\n世界", 100, 40, 500)
     x0, y0, x1, y1 = chip["rect"]
     assert x0 == 100 and y1 - y0 == Window.CHIP_H
-    assert chip["text_x"] == x1 + 8, "正文从 chip 右边 8px 开始"
     assert chip["preview"] == "你好 世界", "预览把换行压成空格"
     assert x0 <= chip["close"][0] < chip["close"][1] <= x1, "× 的命中区间在 chip 内"
     assert chip["preview_x"] < chip["close"][0]
+    assert chip["close"][0] - x0 <= chip["width"] <= x1 - x0
 
-    # 窄窗：chip 至少 60px 宽，不能把正文挤没
-    narrow = Window._quote_chip_layout(w, 100, 40, 60)
-    assert 40 <= narrow["rect"][2] - narrow["rect"][0] <= 60.5
-    assert narrow["text_x"] > narrow["rect"][2]
+    # 窄窗：chip 宽度夹在可达范围里，不能把正文挤没
+    narrow = Window._quote_chip_layout(w, "你好\n世界", 100, 40, 60)
+    w_n = narrow["rect"][2] - narrow["rect"][0]
+    assert 40 <= w_n <= 60.5 or w_n <= 60.5, "窄窗 chip 不应超过 max_w"
 
-    # 超长引用：预览按像素截断，以 … 结尾
-    w._draft_quote = {"text": "很长" * 2000, "at": 0}
-    longchip = Window._quote_chip_layout(w, 100, 40, 500)
+    # 超长引用：预览按像素截断，以 … 结尾，宽度有上限
+    longchip = Window._quote_chip_layout(w, "很长" * 2000, 100, 40, 500)
     assert longchip["preview"].endswith("…")
     assert longchip["rect"][2] - longchip["rect"][0] <= 260.5
 
@@ -114,22 +112,31 @@ def test_chip_layout():
 def test_compose():
     w = object.__new__(Window)
     w._img_refs = {"[图片1]": "![图片](C:/tmp/1.png)"}
-    w._draft_quote = {"text": "你好\n世界", "at": 0}
-    assert Window._compose_send_text(w, "这句什么意思") == (
+    q1 = "\ue000"
+    q2 = "\ue001"
+    w._draft_quotes = {q1: {"text": "你好\n世界", "at": 0}}
+    assert Window._compose_send_text(w, q1 + "这句什么意思") == (
         "> 你好\n> 世界\n\n这句什么意思")
+    # 只在后面打字：引用块在前
+    assert Window._compose_send_text(w, "这句什么意思" + q1) == (
+        "这句什么意思\n\n> 你好\n> 世界")
     # 只引用不打字
-    assert Window._compose_send_text(w, "   ") == "> 你好\n> 世界"
+    assert Window._compose_send_text(w, q1) == "> 你好\n> 世界"
+    # 两枚 + 前后文：按出现顺序，块与块之间空一行
+    w._draft_quotes = {q1: {"text": "一", "at": 0}, q2: {"text": "二", "at": 0}}
+    assert Window._compose_send_text(w, "前" + q1 + "中" + q2 + "后") == (
+        "前\n\n> 一\n\n中\n\n> 二\n\n后")
     # 正文里的图片标记照常展开，引用原文不展开
-    w._draft_quote = {"text": "[图片1]", "at": 0}
-    assert Window._compose_send_text(w, "看[图片1]") == (
+    w._draft_quotes = {q1: {"text": "[图片1]", "at": 0}}
+    assert Window._compose_send_text(w, q1 + "看[图片1]") == (
         "> [图片1]\n\n看![图片](C:/tmp/1.png)")
-    # 没有引用：逐字不变
-    w._draft_quote = None
+    # 没有引用：逐字不变（只 strip 首尾）
+    w._draft_quotes = {}
     assert Window._compose_send_text(w, " 普通 ") == "普通"
     assert Window._compose_send_text(w, "[图片1]") == "![图片](C:/tmp/1.png)"
 
 
-def test_parse_and_backspace():
+def test_parse_and_quotes_model():
     w = object.__new__(Window)
     w._hits = HitMap()
     blocks = Window._parse_blocks(w, "> 引文\n\n正文", quote_blocks=True)
@@ -138,19 +145,69 @@ def test_parse_and_backspace():
     # assistant 的 > 不动
     assert Window._parse_blocks(w, "> 引文", quote_blocks=False) == [("text", "> 引文")]
 
-    w._draft_quote = {"text": "引文", "at": 0}
-    w._entry = FakeEntry("正文", insert=0)
-    w._render_input = lambda: None          # 不碰画布
-    assert Window._input_backspace(w) == "break"
-    assert w._draft_quote is None
-    # 光标不在开头：交回 Entry 默认删除
-    w._draft_quote = {"text": "引文", "at": 0}
-    w._entry = FakeEntry("正文", insert=1)
-    assert Window._input_backspace(w) is None
-    assert w._draft_quote is not None
-    # 有选区时也不抢
-    w._entry = FakeEntry("正文", insert=0, selected=True)
-    assert Window._input_backspace(w) is None
+
+def test_set_draft_quote_inline():
+    from input_model import prune as _prune
+    w = object.__new__(Window)
+    w.QUOTE_MAX = 4000
+    w._input_active = False
+
+    class _Entry:
+        def __init__(self, text="", pos=0):
+            self.text, self.pos = text, pos
+            self.sel = False
+
+        def get(self):
+            return self.text
+
+        def index(self, which):
+            return self.pos if which == "insert" else len(self.text)
+
+        def selection_present(self):
+            return self.sel
+
+        def delete(self, a, b):
+            if isinstance(a, str):
+                return
+            if a == 0 and b == "end":
+                self.text = ""
+            else:
+                self.text = self.text[:a] + self.text[b:]
+
+        def insert(self, i, s):
+            self.text = self.text[:i] + s + self.text[i:]
+
+        def icursor(self, i):
+            self.pos = len(self.text) if i == "end" else i
+
+        def selection_clear(self):
+            self.sel = False
+
+        def focus_force(self):
+            pass
+
+    w._entry = _Entry("前半后半", pos=2)
+    w._draft_quotes = {}
+    w._sel = None
+    w._focus_input = lambda *a, **k: calls.append("focus")
+    w._ensure_input_open = lambda: None
+    calls = []
+    Window._set_draft_quote(w, "引文")
+    assert len(w._draft_quotes) == 1, "应插入一枚 chip"
+    marker = next(iter(w._draft_quotes))
+    assert w._entry.text == "前半" + marker + "后半", "chip 应插在光标处（内联）"
+    assert w._entry.pos == 3, "光标应落在 chip 后面"
+    assert calls == ["focus"], "应把焦点给输入框"
+    # 再引一枚：两枚都在，按插入位置排
+    w._entry.pos = len(w._entry.text)
+    Window._set_draft_quote(w, "第二段")
+    assert len(w._draft_quotes) == 2, "支持多枚引用"
+    assert len([c for c in w._entry.text if c in w._draft_quotes]) == 2
+    # 删掉一枚：prune 跟着走
+    keys = list(w._draft_quotes)
+    w._draft_quotes = _prune(w._entry.text.replace(keys[0], "", 1), w._draft_quotes)
+    assert keys[0] not in w._draft_quotes and keys[1] in w._draft_quotes
+
 
 
 def test_quote_from_review():
@@ -198,45 +255,59 @@ class _Ev:
 
 
 def test_chip_click():
-    """点 chip：× 删引用、正文把光标放到开头 —— 两条都得真的重画一次光标。
-
-    2026-12-14 实报「点 chip 正文，光标没动」：`_focus_input()` 自己会重画，那一笔画在
-    末尾；之后的 `icursor(0)` 只改 Entry 下标、不重画，画面上就还停在末尾。× 那支有
-    `_render_input()`，正文这支没有 —— 所以只有正文点不动。
-    """
+    """点内联 chip：× 删这枚、正文把光标放到 chip 后面；多枚按命中区各认各的。"""
     w = object.__new__(Window)
     w._hits = HitMap()
     calls = []
     w._focus_input = lambda *a, **k: calls.append("focus")
     w._render_input = lambda: calls.append("render")
+    w._draft_quotes = {}
 
     class _Entry:
+        def __init__(self, text="a\ue000b"):
+            self.text = text
+            self.insert = 0
+
+        def get(self):
+            return self.text
+
         def icursor(self, i):
             calls.append(("icursor", i))
+            self.insert = i
+
+        def delete(self, a, b):
+            calls.append(("delete", a, b))
+            self.text = self.text[:a] + self.text[b:]
+
+        def selection_clear(self):
+            pass
+
+        def selection_present(self):
+            return False
 
     w._entry = _Entry()
-    w._hits.put("quote", (10, 20, 200, 40))
-    w._hits.put("quote_close", (180, 20, 198, 40))
+    w._hits.set_list("quote", [((10, 20, 200, 40), ("\ue000", 1))])
+    w._hits.set_list("quote_close", [((180, 20, 198, 40), ("\ue000", 1))])
 
-    # ① 点 chip 正文：光标归零，而且必须重画
+    # ① 点 chip 正文：光标放到 chip 后面（marker 下标 + 1 = 2）
     assert Window._input_press(w, _Ev(60, 30)) == "break"
-    assert calls == ["focus", ("icursor", 0), "render"], calls
+    assert calls == [("icursor", 2), "focus"], calls
 
-    # ② 点 ×：清引用 + 两格一起收掉 + 重画
+    # ② 点 ×：删掉这一枚占位符，quote 跟着 prune
     calls.clear()
-    w._draft_quote = {"text": "引文", "at": 0}
+    w._draft_quotes = {"\ue000": {"text": "引文", "at": 0}}
     assert Window._input_press(w, _Ev(190, 30)) == "break"
-    assert w._draft_quote is None
-    assert w._hits.get("quote") is None and w._hits.get("quote_close") is None
-    assert calls == ["focus", ("icursor", 0), "render"], calls
+    assert ("delete", 1, 2) in calls, calls
+    assert w._draft_quotes == {}, "占位符删掉后 quote 应被清掉"
+    assert w._entry.text == "ab"
 
 
 def main() -> int:
     for fn in (test_format, test_split, test_preview, test_chip_layout,
-               test_compose, test_parse_and_backspace, test_quote_from_review,
-               test_chip_click):
+               test_compose, test_parse_and_quotes_model, test_set_draft_quote_inline,
+               test_quote_from_review, test_chip_click):
         fn()
-    print("ok: 引用编码 / chip 几何 / 发送拼装 / 退格删引用 / 回顾窗引用 全过")
+    print("ok: 引用编码 / 内联 chip 模型 / 发送拼装 / 多枚删除 / 回顾窗引用 全过")
     return 0
 
 

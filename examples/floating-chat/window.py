@@ -177,6 +177,12 @@ from glass_geometry import (
 )
 from window_widgets import ChatFeed, Fonts, TextLayer
 from quote_text import format_quote_text, quote_preview, split_quote_blocks
+# 输入区草稿模型（2026-12-17 换）：文字 + 内联引用 chip（PUA 占位符 + quotes 表）。
+# 纯 Python，不碰 Tk —— 渲染 / 光标 / 折行 / 发送拼装都按「文字 run + 原子 chip」走。
+from input_model import (
+    compose_draft, has_content, index_at_x, insert_quote, layout_input,
+    line_for_index, prune, tokenize, unit_widths, view_indices, x_at,
+)
 # 纯算术 / 纯数据 / 纯 I/O 三件（2026-11-27 抽出）：落位与滚轮、行→条目→会话、
 # chat.jsonl 的增量读。都不碰 Tk，能离开窗口验（check-window-math.py / check-chat-index.py /
 # check-history-scroll.py）。
@@ -1293,12 +1299,15 @@ class LiveGlass:
         self._focus_label = None
         # 图片（气泡里的 markdown / 裸路径 / URL）：本地同步加载，网络后台下载
         self._img_cache = {}
-        # 选区引用（2026-11-26）：输入草稿里的引用（{text, at}）；v1 只有一个，不进 chat.jsonl
-        self._draft_quote = None
-        # chip 命中在 `_hits` 里占两格（quote = 整块，quote_close = × 那一小块），
+        # 选区引用（2026-12-17 换成内联模型）：每个引用 chip 是 Entry 文本里的一枚
+        # 私有区占位符，quotes 记 marker → {text, at}；可以有多枚、位置在正文流里。
+        self._draft_quotes = {}
+        # chip 命中在 `_hits` 里占两个列表（quote = 整块，quote_close = × 那一小块），
         # 由 `_render_input` 每次重算
-        # 正文起画 x（有 chip 时右移；_input_index_at / 点击命中共用）
+        # 正文起画 x（= 输入框左内边 + 84；_input_index_at / 点击命中共用）
         self._input_text_x = None
+        # 输入区文档排版状态（两种模式共用）：{lines, wrapped, x, top, ls, ...}
+        self._input_layout_state = None
         self._img_pending = {}
         self._img_busy = set()
         self._seg_cache = {}
@@ -1370,6 +1379,22 @@ class LiveGlass:
                     except Exception:
                         pass
                     self._render_input()
+                # 调试入口（2026-12-17）：插内联引用 chip，验排版 / 截图用。
+                # `DSH_SEE_INPUT_QUOTE="2:第一段||5:第二段"`：at 是当前文本的绝对下标，
+                # 每段写完后光标落在 chip 后面；段与段之间按当前文本位置依次插。
+                quotes_dbg = os.environ.get("DSH_SEE_INPUT_QUOTE")
+                if quotes_dbg:
+                    for part in str(quotes_dbg).split("||"):
+                        at_s, sep, qtext = part.partition(":")
+                        if not sep:
+                            continue
+                        try:
+                            cur = self._entry.get()
+                            at = max(0, min(len(cur), int(at_s)))
+                            self._entry.icursor(at)
+                            self._set_draft_quote(qtext)
+                        except Exception:
+                            pass
                 # 再按几下 ↑/↓（"up,down" 这种），验折行后的上下移动；
                 # "shift+up" / "shift+down" 直接调函数；"press:…" 走真正的 Tk 事件链
                 # （绑定 + KeyRelease 同步，验证 Shift 拉选区用这个，2026-12-07）
@@ -2033,35 +2058,117 @@ class LiveGlass:
             return f"{m} 分 {s} 秒"
         return f"{s} 秒"
 
-    def _status_text(self, sid: str) -> str:
-        """最新气泡下面那行灰字。没状态（插件没写过 / 老会话）就不画。"""
+    def _status_info(self, sid: str):
+        """最新气泡下面那行状态的 {text, tone}；没状态（插件没写过 / 老会话）返回 None。
+
+        tone 决定前面的小图标和颜色（2026-12-17 用户要求：文字前加小图标，常态保持灰，
+        值得关注的状态才上色；图标形状做第二重区分，不依赖颜色）。
+        """
         self._load_turn_states()      # stat 一下，变了才重读
         info = self._turn_info(sid)
         if not info:
-            return ""
+            return None
         state = str(info.get("state") or "")
         if state == "running":
-            return "运行中"
+            return {"text": "运行中", "tone": "running"}
         if state == "completed":
             started, ended = info.get("startedAt"), info.get("endedAt")
             try:
                 if started and ended and float(ended) >= float(started):
-                    return f"已完成，用时 {self._dur_label(float(ended) - float(started))}"
+                    return {"text": f"已完成，用时 {self._dur_label(float(ended) - float(started))}",
+                            "tone": "completed"}
             except Exception:
                 pass
-            return "已完成"
+            return {"text": "已完成", "tone": "completed"}
         if state == "error":
-            return "出错"
+            return {"text": "出错", "tone": "error"}
         if state == "stopped":
             reason = str(info.get("reason") or "")
             if reason == "max-tokens":
-                return "已停止（超出长度）"
+                return {"text": "已停止（超出长度）", "tone": "stopped"}
             if reason == "blocked":
-                return "已阻止"
+                return {"text": "已阻止", "tone": "blocked"}
             if reason == "forked":
-                return "已分叉"
-            return "已停止"
-        return ""
+                return {"text": "已分叉", "tone": "forked"}
+            return {"text": "已停止", "tone": "stopped"}
+        return None
+
+    def _status_text(self, sid: str) -> str:
+        info = self._status_info(sid)
+        return info["text"] if info else ""
+
+    def _paint_status(self, canvas, text_layer, cx, cy, entry, tags) -> None:
+        """画一行状态：小图标 + 文字，整组在 cx 处居中。
+
+        颜色固定（`adapt=False`）：状态色不许被 `TextLayer.adapt()` 按背景翻回黑/白。
+        主窗和回顾窗共用这一个入口，避免两处画法漂移。
+        """
+        tone = str(entry.get("tone") or "completed")
+        color = self.STATUS_COLORS.get(tone, self.STATUS_COLORS["completed"])
+        label = str(entry.get("text") or "")
+        font = self.fonts.get(10)
+        tw = font.measure(label)
+        ls = font.metrics("linespace")
+        s = float(max(9, round(ls * 0.62)))
+        gap = float(max(4, round(s * 0.45)))
+        left = cx - (s + gap + tw) / 2.0
+        try:
+            self._status_icon(canvas, tone, left + s / 2.0, cy, color, tags, s)
+        except Exception:
+            pass
+        text_layer.draw(left + s + gap, cy, label, anchor="w", fill=color, size=10,
+                        tags=tags, adapt=False, per_char=False)
+
+    def _status_icon(self, canvas, tone, cx, cy, color, tags, s) -> None:
+        """状态图标（Canvas 线条/图形，不依赖字体）。
+
+        running ▶ / completed ✓ / error ✕ / stopped ■ / blocked ⊘ / forked 分叉。
+        分叉照 DSH「在新对话中分支」那枚图标：一条主干分成上下两叉，分支末端是空心小圆
+        （2026-12-17 用户要求）。
+        """
+        if tone == "running":
+            canvas.create_polygon(cx - s * 0.28, cy - s * 0.45, cx + s * 0.45, cy,
+                                  cx - s * 0.28, cy + s * 0.45,
+                                  fill=color, outline="", tags=tags)
+            return
+        w = max(1.6, round(s * 0.16))
+        if tone == "completed":
+            canvas.create_line(cx - s * 0.42, cy + s * 0.02, cx - s * 0.1, cy + s * 0.35,
+                               cx + s * 0.46, cy - s * 0.38, fill=color, width=w,
+                               capstyle="round", joinstyle="round", tags=tags)
+        elif tone == "error":
+            k = s * 0.36
+            canvas.create_line(cx - k, cy - k, cx + k, cy + k, fill=color, width=w,
+                               capstyle="round", tags=tags)
+            canvas.create_line(cx + k, cy - k, cx - k, cy + k, fill=color, width=w,
+                               capstyle="round", tags=tags)
+        elif tone == "stopped":
+            k = s * 0.34
+            canvas.create_rectangle(cx - k, cy - k, cx + k, cy + k, fill=color,
+                                    outline="", tags=tags)
+        elif tone == "blocked":
+            r = s * 0.43
+            canvas.create_oval(cx - r, cy - r, cx + r, cy + r, outline=color, width=w,
+                               tags=tags)
+            k = r * 0.68
+            canvas.create_line(cx - k, cy + k, cx + k, cy - k, fill=color, width=w,
+                               capstyle="round", tags=tags)
+        elif tone == "forked":
+            # 主干从左边进来，到岔口分上下两叉；末端空心圆（和 DSH 的分叉按钮同款）
+            r = max(1.5, s * 0.18)
+            jx = cx - s * 0.05
+            ex = cx + s * 0.3
+            ey = s * 0.3
+            canvas.create_line(cx - s * 0.48, cy, jx, cy, fill=color, width=w,
+                               capstyle="round", tags=tags)
+            canvas.create_line(jx, cy, ex, cy - ey, fill=color, width=w,
+                               capstyle="round", tags=tags)
+            canvas.create_line(jx, cy, ex, cy + ey, fill=color, width=w,
+                               capstyle="round", tags=tags)
+            canvas.create_oval(ex - r, cy - ey - r, ex + r, cy - ey + r,
+                               outline=color, width=w, tags=tags)
+            canvas.create_oval(ex - r, cy + ey - r, ex + r, cy + ey + r,
+                               outline=color, width=w, tags=tags)
 
     def _load_delivered(self) -> bool:
         """重读 `delivered.jsonl`：`{at: True/False}`（True=已送达，False=发送失败）。"""
@@ -2151,6 +2258,17 @@ class LiveGlass:
     # 标题栏那颗点外圈的描边：同色压暗一档，亮在玻璃上不糊
     FOCUS_EDGE = {FOCUS_LIVE: "#2b6b45", FOCUS_VISION: "#8a4f18",
                   FOCUS_AUDIO: "#2b4d73", FOCUS_OFF: "#4a5563"}
+
+    # ---- 最新气泡下面那行状态（图标 + 文字）：值得关注的状态才上色 ----
+    # 常态（已完成 / 已分叉）保持原来的灰；运行中 / 出错 / 已停止 / 已阻止才上色。
+    STATUS_COLORS = {
+        "running": FOCUS_AUDIO,      # 进行中：蓝
+        "completed": "#7f8b9c",      # 常态：灰
+        "error": "#ff6b6b",          # 出错：红
+        "stopped": FOCUS_VISION,     # 已停止 / 超出长度：橙
+        "blocked": "#ff8a5c",        # 已阻止：橙红
+        "forked": "#7f8b9c",         # 已分叉：灰
+    }
 
     def _focus_info(self) -> tuple[str, str]:
         """(文字, 颜色)。插件写的 `focus.json` 超过几秒没更新就按「未启用」处理 ——
@@ -2412,10 +2530,10 @@ class LiveGlass:
     def _send(self, _event=None):
         if self._entry is None:
             return "break"
-        body = self._entry.get().strip()
-        if not body and not self._draft_quote:
+        raw = self._entry.get()
+        if not has_content(raw, getattr(self, "_draft_quotes", {}) or {}):
             return "break"
-        text = self._compose_send_text(body)     # 引用块在前 + [图片N] → ![图片](路径)
+        text = self._compose_send_text(raw)     # 引用块（按出现顺序）+ [图片N] → ![图片](路径)
         try:
             append_user(text)
         except Exception as exc:
@@ -2429,8 +2547,9 @@ class LiveGlass:
         except Exception:
             pass
         self._img_refs = {}
-        self._draft_quote = None
-        self._hits.clear(("quote", "quote_close"))
+        self._draft_quotes = {}
+        self._hits.set_list("quote", [])
+        self._hits.set_list("quote_close", [])
         # 展开着某条气泡时发新话：先把它收回来，再贴到底部（2026-11-09 用户要求）。
         # 不收的话画面还钉在展开的那条上，自己刚发的话永远在视口外 —— 展开态把
         # `_scroll_px` 锁在 0（见 `_redraw_feed_layer`），新消息进来也看不见，
@@ -2585,13 +2704,15 @@ class LiveGlass:
         self._refresh_feed()
         self._draw_mic_dot()
 
-    # ---- 选区引用（2026-11-26 用户要求）----
+    # ---- 选区引用（2026-11-26；2026-12-17 改成内联 chip 模型）----
     #
-    # 气泡里选中文字 → 右键「引用选中文字」→ 输入区出现引号 chip → 发送时
-    # 拼成 DSH 同款 blockquote（`quote_text.format_quote_text`）。
+    # 气泡里选中文字 → 右键「引用选中文字」→ 输入区在光标处插入一枚引用 chip
+    # （Entry 文本里的私有区占位符 + quotes 表，见 `input_model.py`）→ 发送时按
+    # 出现顺序拼成 DSH 同款 blockquote（`quote_text.format_quote_text`）。
     #
     # 引用只是**输入草稿的一部分**：不进 `chat.jsonl`，关窗不保留（和未发送的草稿一致）。
-    # Tk 是单行隐藏 Entry，做不到 DSH 那种原位原子节点，所以 chip 固定在正文左侧。
+    # chip 和文字在同一条流里：可以多枚、插在光标处、跟着正文折行 / 横向滚动；
+    # 光标能跨过它，退格 / Delete / 选区删除删掉占位符时 quote 在 `prune` 里一起清掉。
 
     QUOTE_MAX = 4000          # 单次引用上限（超出截断并提示）
     CHIP_H = 22
@@ -2602,33 +2723,39 @@ class LiveGlass:
     CHIP_CLOSE = "#8e9db2"
 
     def _set_draft_quote(self, text: str) -> None:
-        """气泡右键「引用选中文字」的落点：存草稿、焦点给输入框、光标放末尾。
+        """气泡右键「引用选中文字」的落点：在光标处插一枚内联引用 chip。
 
-        光标放**末尾**而不是开头（2026-12-14 改）：引用时常已经打了一半话，放开头会让
-        接下来的输入插到原来那些字前面。草稿为空时 `end` 就等于 0，和原来的行为一样；
-        真要回到开头补一句，点一下 chip 正文那支就是干这个的。
+        光标处若有输入选区，先让位（和往编辑器里插入节点一样）；插完光标落在 chip
+        后面、继续打字接在它后面。多枚引用按插入顺序排在同一条正文流里。
         """
         raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-        if not raw:
+        if not raw or self._entry is None:
             return
-        truncated = len(raw) > self.QUOTE_MAX
-        if truncated:
-            raw = raw[: self.QUOTE_MAX] + "…"
-        replaced = self._draft_quote is not None
-        self._draft_quote = {"text": raw, "at": time.time()}
-        self._sel = None
-        self._focus_input()
         try:
-            self._entry.icursor("end")
+            cur = self._entry.get()
+            if self._entry.selection_present():
+                self._entry.delete("sel.first", "sel.last")
+                cur = self._entry.get()
+            ins = int(self._entry.index("insert"))
+        except Exception:
+            return
+        new_text, quotes, marker, truncated = insert_quote(
+            cur, ins, raw, getattr(self, "_draft_quotes", {}) or {},
+            self.QUOTE_MAX, time.time())
+        if marker is None:
+            return
+        self._draft_quotes = quotes
+        self._sel = None
+        try:
+            self._entry.delete(0, "end")
+            self._entry.insert(0, new_text)
+            self._entry.icursor(ins + 1)
             self._entry.selection_clear()
         except Exception:
-            pass
-        self._render_input()
+            return
+        self._focus_input()
         if truncated:
             self.feed.status = f"引用过长，已截到 {self.QUOTE_MAX} 字"
-            self._refresh_feed()
-        elif replaced:
-            self.feed.status = "已替换引用"
             self._refresh_feed()
 
     def _quote_choice(self, sel_text: str, from_review: bool = False) -> None:
@@ -2664,8 +2791,8 @@ class LiveGlass:
                 hi = mid - 1
         return text[:lo] + "…"
 
-    def _quote_chip_layout(self, base_x: float, cy: float, max_w: float) -> dict:
-        """chip 的几何（不画）：矩形、正文起点、预览文字、× 的命中区间。
+    def _quote_chip_metrics(self, raw, max_w: float) -> dict:
+        """chip 的几何（不画）：宽度、预览、预览 / × 的偏移。按引用原文算。
 
         单独拆出来是为了无 GUI 可测（`scripts/check-quote.py` 用假字体调它）。
         """
@@ -2677,21 +2804,55 @@ class LiveGlass:
         fixed = 8 + mark_w + 6 + close_w + 6 + cross_w + 8
         chip_max = max(60.0, min(260.0, float(max_w) * 0.55))
         preview_w = max(10.0, chip_max - fixed)
-        preview = self._fit_ellipsis(f11, quote_preview(
-            str((self._draft_quote or {}).get("text") or ""), limit=self.QUOTE_MAX), preview_w)
+        preview = self._fit_ellipsis(f11, quote_preview(str(raw or ""), limit=self.QUOTE_MAX),
+                                     preview_w)
         width = min(chip_max, fixed + f11.measure(preview))
-        x0, x1 = float(base_x), float(base_x) + width
-        rect = (x0, cy - self.CHIP_H / 2, x1, cy + self.CHIP_H / 2)
         return {
-            "rect": rect,
-            "text_x": x1 + 8,
+            "width": width,
             "preview": preview,
-            "preview_x": x0 + 8 + mark_w + 6,
-            "close": (x1 - 24, x1 - 4),
+            "preview_off": 8 + mark_w + 6,
+            "close_off": (width - 24, width - 4),
+        }
+
+    def _quote_chip_metrics_fn(self, max_w: float):
+        """按引用原文缓存 chip 几何（同一段被引两次不用重复量）。"""
+        cache = {}
+
+        def fn(quote):
+            raw = str((quote or {}).get("text") or "")
+            if raw not in cache:
+                cache[raw] = self._quote_chip_metrics(raw, max_w)
+            return cache[raw]
+        return fn
+
+    def _quote_chip_layout(self, raw: str, base_x: float, cy: float, max_w: float) -> dict:
+        """某一段引用在 (base_x, cy) 处的 chip 几何（不画）；旧测试接口的替代。"""
+        m = self._quote_chip_metrics(raw, max_w)
+        x0, x1 = float(base_x), float(base_x) + m["width"]
+        return {
+            "rect": (x0, cy - self.CHIP_H / 2, x1, cy + self.CHIP_H / 2),
+            "width": m["width"],
+            "preview": m["preview"],
+            "preview_x": x0 + m["preview_off"],
+            "close": (x0 + m["close_off"][0], x0 + m["close_off"][1]),
+        }
+
+    def _chip_at(self, item: dict, x_abs: float, cy: float) -> dict:
+        """排版 item（相对行首）→ 可画的 chip（绝对坐标）。"""
+        m = item.get("chip") or {}
+        w = float(item.get("w") or m.get("width") or 60.0)
+        x0, x1 = float(x_abs), float(x_abs) + w
+        close_off = m.get("close_off") or (w - 24, w - 4)
+        return {
+            "rect": (x0, cy - self.CHIP_H / 2, x1, cy + self.CHIP_H / 2),
+            "width": w,
+            "preview": m.get("preview", ""),
+            "preview_x": x0 + float(m.get("preview_off", 20)),
+            "close": (x0 + float(close_off[0]), x0 + float(close_off[1])),
         }
 
     def _draw_quote_chip(self, chip: dict) -> None:
-        """画 chip：圆角底板 + 开引号 + 单行预览 + 闭引号 + ×。"""
+        """画 chip：圆角底板 + 开引号 + 单行预览 + 闭引号 + ×（内联在正文流里）。"""
         c = self.canvas
         x0, y0, x1, y1 = chip["rect"]
         cy = (y0 + y1) / 2
@@ -2712,41 +2873,113 @@ class LiveGlass:
             pass
 
     def _compose_send_text(self, body: str) -> str:
-        """发送正文 = 引用块（在前）+ 空行 + 展开后的正文；没有引用时逐字不变。"""
-        quote = str((self._draft_quote or {}).get("text") or "").strip()
-        body = self._expand_draft(str(body or "").strip())
-        if not quote:
-            return body
-        text = format_quote_text(quote)
-        return f"{text}\n\n{body}" if body else text
+        """发送正文：引用块按出现顺序插在正文流里，块与块之间空一行。
 
-    def _quote_at_start(self) -> bool:
-        """光标在正文开头、没有选中、且挂着引用 —— 退格 / Delete 该先删引用。"""
-        if not self._draft_quote or self._entry is None:
-            return False
+        没有引用时和原来的正文同形（只 strip 首尾）；正文里的 `[图片N]` 照常展开，
+        引用原文不展开。
+        """
+        return compose_draft(body, getattr(self, "_draft_quotes", {}) or {},
+                             self._expand_draft)
+
+    def _sync_draft_quotes(self) -> None:
+        """Entry 文本变了：把已经被删掉的 marker 对应的 quote 清掉。"""
         try:
-            if self._entry.selection_present():
-                return False
-            return int(self._entry.index("insert")) == 0
+            text = self._entry.get() if self._entry is not None else ""
         except Exception:
-            return False
+            text = ""
+        self._draft_quotes = prune(text, getattr(self, "_draft_quotes", {}) or {})
 
-    def _drop_quote_at_start(self) -> bool:
-        if not self._quote_at_start():
-            return False
-        self._draft_quote = None
-        self._hits.clear(("quote", "quote_close"))
-        self._render_input()
-        return True
+    def _move_entry_item(self, x: float, y: float) -> None:
+        """把隐藏 Entry 挪到光标处：IME 候选框跟着光标，不再钉在正文起点。"""
+        try:
+            if getattr(self, "_entry_item", None) is not None:
+                self.canvas.coords(self._entry_item, x, y)
+        except Exception:
+            pass
 
-    def _input_backspace(self, _e=None):
-        return "break" if self._drop_quote_at_start() else None
+    def _input_layout(self, font, text, maxw, wrap=True) -> dict:
+        """按「文字 run + 原子 chip」排版（两种模式共用）。
 
-    def _input_delete(self, _e=None):
-        return "break" if self._drop_quote_at_start() else None
+        `layout_input` 给每行 items + x / w；这里只补字体度量和行高（有 chip 时行高
+        抬到 CHIP_H + 4，chip 上下留 2px）。
+        """
+        tokens = tokenize(text, self._draft_quotes)
+        cw = lambda ch: self._char_w(font, ch)
+        chip_fn = self._quote_chip_metrics_fn(maxw)
+        lines = layout_input(tokens, cw, chip_fn, maxw, wrap=wrap)
+        ls = font.metrics("linespace")
+        has_chip = any(t["kind"] == "quote" for t in tokens)
+        line_h = max(ls, self.CHIP_H + 4) if has_chip else ls
+        return {"lines": lines, "ls": line_h, "wrapped": bool(wrap),
+                "has_chip": has_chip}
+
+    def _paint_input_line(self, c, x_base, cy, font, line, sel, tags, visible, hits) -> None:
+        """画一行输入：选区底 → 文字 run（按选区切色）→ 内联引用 chip。
+
+        `visible` 是单行横向滚动时的可见字符区间 (start, end)，折行模式传 None。
+        `hits` 收集 chip 的整块 / × 命中区（列表型命中区，支持多枚）。
+        """
+        cw = lambda ch: self._char_w(font, ch)
+        vstart, vend = visible if visible else (None, None)
+        sel_a = sel_b = None
+        if sel:
+            sel_a, sel_b = sel
+        # ① 选区底板（文字按字切；chip 整枚罩住，只露出 2px 边）
+        if sel_a is not None and sel_b > sel_a:
+            for it in line["items"]:
+                if it["kind"] == "text":
+                    a = max(it["start"], sel_a, vstart if vstart is not None else it["start"])
+                    b = min(it["end"], sel_b, vend if vend is not None else it["end"])
+                    if b > a:
+                        xs = x_base + it["x"] + sum(
+                            cw(ch) for ch in it["text"][: a - it["start"]])
+                        xe = x_base + it["x"] + sum(
+                            cw(ch) for ch in it["text"][: b - it["start"]])
+                        c.create_rectangle(xs - 1, cy - 11, xe + 1, cy + 11,
+                                           fill="#0a64c8", outline="", tags=tags)
+                elif sel_a <= it["start"] and it["end"] <= sel_b:
+                    if vstart is None or (it["start"] >= vstart and it["end"] <= vend):
+                        x0 = x_base + it["x"]
+                        c.create_rectangle(x0 - 2, cy - 12, x0 + it["w"] + 2, cy + 12,
+                                           fill="#0a64c8", outline="", tags=tags)
+        # ② 正文 / chip
+        for it in line["items"]:
+            if it["kind"] == "text":
+                a = max(it["start"], vstart) if vstart is not None else it["start"]
+                b = min(it["end"], vend) if vend is not None else it["end"]
+                if b <= a:
+                    continue
+                x = x_base + it["x"] + sum(cw(ch) for ch in it["text"][: a - it["start"]])
+                i = a
+                while i < b:
+                    picked = bool(sel_a is not None and sel_a <= i < sel_b)
+                    j = i
+                    while j < b and (bool(sel_a is not None and sel_a <= j < sel_b) == picked):
+                        j += 1
+                    seg = it["text"][i - it["start"]: j - it["start"]]
+                    self.text.draw(x, cy, seg, anchor="w",
+                                   fill=("#ffffff" if picked else "#eef6ff"),
+                                   size=11, tags=tags)
+                    x += sum(cw(ch) for ch in seg)
+                    i = j
+            else:
+                if vstart is not None and not (it["start"] >= vstart and it["end"] <= vend):
+                    continue
+                chip = self._chip_at(it, x_base + it["x"], cy)
+                self._draw_quote_chip(chip)
+                if hits is not None:
+                    rect = chip["rect"]
+                    close = chip["close"]
+                    payload = (it["marker"], it["start"])
+                    hits["quote"].append((rect, payload))
+                    hits["quote_close"].append(
+                        ((close[0], rect[1], close[1], rect[3]), payload))
 
     def _render_input(self) -> None:
-        """输入文字画在 Canvas 上；Entry 只负责 IME/键盘，永远不可见。"""
+        """输入文字画在 Canvas 上；Entry 只负责 IME/键盘，永远不可见。
+
+        2026-12-17 换内联模型：Entry 文本里的每个引用占位符渲染成一枚 chip，和正文同流。
+        """
         if self._entry is None:
             return
         c = self.canvas
@@ -2761,229 +2994,94 @@ class LiveGlass:
                 getattr(self, "_input_active", False))
         except Exception:
             text, focused = "", False
+        # Entry 文本变了（退格 / 选区删除 / 粘贴）：把已经不在文本里的 quote 清掉
+        self._draft_quotes = prune(text, getattr(self, "_draft_quotes", {}) or {})
+        self._hits.set_list("quote", [])
+        self._hits.set_list("quote_close", [])
         x0, y0, x1, y1, _r = self._geo.input_shape
         cy = y0 + 27
         base = x0 + 84
-        # 引用 chip：画在正文左边，正文整体右移（`_input_index_at` / 点击命中读同一个值）
-        chip = None
-        if self._draft_quote:
-            chip = self._quote_chip_layout(base, cy, max(60, x1 - base - 16))
-            self._draw_quote_chip(chip)
-        self._input_text_x = chip["text_x"] if chip else base
-        if chip:
-            _qx0, _qy0, _qx1, _qy1 = chip["rect"]
-            self._hits.put("quote", (_qx0, _qy0, _qx1, _qy1))
-            self._hits.put("quote_close", (chip["close"][0], _qy0,
-                                           chip["close"][1], _qy1))
-        else:
-            self._hits.clear(("quote", "quote_close"))
-        # 隐藏 Entry 跟着正文起点走：输入法候选框不该飘到 chip 左边
-        try:
-            if getattr(self, "_entry_item", None) is not None:
-                c.coords(self._entry_item, self._input_text_x, cy)
-        except Exception:
-            pass
-        x = self._input_text_x
-        maxw = max(60, x1 - x - 16)
+        self._input_text_x = base
+        maxw = max(60, x1 - base - 16)
         font = self.fonts.get(11)
-        if not text:
-            self._input_shift = 0
-            self._input_start = 0
-            self._input_wrap_state = None
-            self._img_refs = {}          # 草稿清空 = 图片标记作废
-            if not focused:
-                # 占位文案也必须截断：窄窗时它会穿过「发送」按钮（2026-11-06 实报）。
-                room = x1 - x - 14
-                ph = "输入你的话…" if chip else "在这里向它输入文字或图片……"
-                if not chip and font.measure(ph) > room:
-                    ph = "输入文字或图片…"
-                self.text.draw(x, cy, self._fit_text(font, ph, room), anchor="w",
-                               fill="#8e9db2", size=11,
-                               tags=("inputtext", "inputzone", "chrome"))
-            else:
-                self._caret_item(c, x + 1, cy)
-            self.text.refresh()
-            return
-        # 视图跟着插入点走（2026-11-07 实报：长文字时按 ←，左边被挡的字回不来）。
-        # 老写法「从头上逐字砍到塞得下」永远钉在末尾，光标左移只会被钳到那一段开头。
+        tags = ("inputtext", "inputzone", "chrome")
+        wrapped = bool(getattr(self._geo, "input_extra", 0))
         try:
             ins = int(self._entry.index("insert"))
         except Exception:
             ins = len(text)
-        start, end = self._input_view(font, text, ins, maxw)
-        if TRACE:
-            print(f"[trace] input view n={len(text)} ins={ins} start={start} end={end}",
-                  flush=True)
-        # 展开态：不用横向滚动的那套视图，而是**折行**（2026-12-06 用户要求：
-        # 学 B 站弹幕输入框 —— 第一行放不下的字要落到第二行）。
-        if getattr(self._geo, "input_extra", 0):
+        if not text:
             self._input_shift = 0
-            self._draw_input_wrapped(c, x, y0, font, text, ins, maxw, focused)
+            self._input_start = 0
+            self._input_layout_state = {"lines": [], "wrapped": wrapped, "x": base,
+                                        "top": cy, "ls": font.metrics("linespace"),
+                                        "maxw": maxw, "font": font}
+            self._img_refs = {}          # 草稿清空 = 图片标记作废
+            if not focused:
+                room = x1 - base - 14
+                ph = "在这里向它输入文字或图片……"
+                if font.measure(ph) > room:
+                    ph = "输入文字或图片…"
+                self.text.draw(base, cy, self._fit_text(font, ph, room), anchor="w",
+                               fill="#8e9db2", size=11, tags=tags)
+            else:
+                self._caret_item(c, base + 1, cy)
+            self._move_entry_item(base, cy)
             self.text.refresh()
             return
-        self._input_wrap_state = None
-        self._input_shift = start
-        self._draw_input_text(c, x, cy, font, text[start:end], start, focused)
+        layout = self._input_layout(font, text, maxw, wrap=wrapped)
+        lines = layout["lines"]
+        ls = layout["ls"]
+        sel = getattr(self, "_sel", None)
+        hits = {"quote": [], "quote_close": []}
+        cw = lambda ch: self._char_w(font, ch)
+        if wrapped:
+            line_i = line_for_index(lines, ins)
+            top = cy
+            bottom = self._geo.input_shape[3] - 14
+            room = max(1, int((bottom - top) // ls) + 1)
+            first = max(0, line_i - room + 1)
+            self._input_layout_state = {"lines": lines, "wrapped": True, "x": base,
+                                        "top": top, "ls": ls, "maxw": maxw, "font": font,
+                                        "first": first}
+            self._input_wrap_state = {"lines": lines, "first": first, "x": base,
+                                      "top": top, "ls": ls}
+            self._input_shift = 0
+            self._input_start = 0
+            for i in range(first, min(len(lines), first + room)):
+                ly = top + (i - first) * ls
+                self._paint_input_line(c, base, ly, font, lines[i], sel, tags, None, hits)
+            if focused:
+                cx = base + x_at(lines, line_i, ins, cw) + 1
+                ly = top + (line_i - first) * ls
+                self._caret_item(c, cx, ly)
+                self._move_entry_item(cx, ly)
+            else:
+                self._move_entry_item(base + x_at(lines, line_i, ins, cw) + 1, cy)
+        else:
+            units = unit_widths(text, self._draft_quotes, cw,
+                                self._quote_chip_metrics_fn(maxw))
+            start, end = view_indices(units, maxw, ins, getattr(self, "_input_start", 0))
+            self._input_start = start
+            self._input_shift = start
+            self._input_layout_state = {"lines": lines, "wrapped": False, "x": base,
+                                        "top": cy, "ls": ls, "maxw": maxw, "font": font,
+                                        "start": start, "end": end}
+            self._input_wrap_state = None
+            line = lines[0] if lines else {"items": [], "w": 0, "start": 0, "end": 0}
+            x_off = x_at(lines, 0, start, cw)
+            x_base = base - x_off
+            self._paint_input_line(c, x_base, cy, font, line, sel, tags,
+                                   (start, end), hits)
+            if focused:
+                cx = x_base + x_at(lines, 0, ins, cw) + 1
+                self._caret_item(c, cx, cy)
+                self._move_entry_item(cx, cy)
+            else:
+                self._move_entry_item(x_base + x_at(lines, 0, ins, cw) + 1, cy)
+        self._hits.set_list("quote", hits["quote"])
+        self._hits.set_list("quote_close", hits["quote_close"])
         self.text.refresh()
-
-    def _input_wrap(self, font, text, maxw):
-        """按宽度把一段文字折成多行（展开态用）。"""
-        lines, cur, w = [], "", 0.0
-        for ch in text:
-            cw = self._char_w(font, ch)
-            if cur and w + cw > maxw:
-                lines.append(cur)
-                cur, w = ch, cw
-            else:
-                cur += ch
-                w += cw
-        lines.append(cur)
-        return lines
-
-    def _draw_input_wrapped(self, c, x, y0, font, text, ins, maxw, focused) -> None:
-        """展开态的画法：折行、从顶部往下排；行数放不下就往上滚，光标那一行始终可见。
-
-        选中高亮按行拆开画（和单行那套同一个色值）；`_input_wrap_state` 留给
-        `_input_index_at` 把点击换算回字符索引 —— 折行以后光看 x 已经不够了。
-        """
-        lines = self._input_wrap(font, text, maxw)
-        ls = font.metrics("linespace")
-        top = y0 + 27
-        bottom = self._geo.input_shape[3] - 14
-        room = max(1, int((bottom - top) // ls) + 1)
-        line_i, col, acc = 0, 0, 0
-        for i, ln in enumerate(lines):
-            if ins <= acc + len(ln):
-                line_i, col = i, ins - acc
-                break
-            acc += len(ln)
-        first = max(0, line_i - room + 1)
-        self._input_wrap_state = {"lines": lines, "first": first, "x": x,
-                                  "top": top, "ls": ls}
-        sel = getattr(self, "_sel", None)
-        base = 0
-        for i, ln in enumerate(lines):
-            if i < first:
-                base += len(ln)
-                continue
-            if i >= first + room:
-                break
-            ly = top + (i - first) * ls
-            a = b = -1
-            if sel:
-                a = max(0, min(len(ln), sel[0] - base))
-                b = max(0, min(len(ln), sel[1] - base))
-            if b > a:
-                xs = x + sum(self._char_w(font, ch) for ch in ln[:a])
-                xe = xs + sum(self._char_w(font, ch) for ch in ln[a:b])
-                c.create_rectangle(xs - 1, ly - 11, xe + 1, ly + 11, fill="#0a64c8",
-                                   outline="", tags=("inputtext", "chrome"))
-                if a:
-                    self.text.draw(x, ly, ln[:a], anchor="w", fill="#eef6ff", size=11,
-                                   tags=("inputtext", "inputzone", "chrome"))
-                self.text.draw(xs, ly, ln[a:b], anchor="w", fill="#ffffff", size=11,
-                               tags=("inputtext", "inputzone", "chrome"))
-                if b < len(ln):
-                    self.text.draw(xe, ly, ln[b:], anchor="w", fill="#eef6ff", size=11,
-                                   tags=("inputtext", "inputzone", "chrome"))
-            else:
-                self.text.draw(x, ly, ln, anchor="w", fill="#eef6ff", size=11,
-                               tags=("inputtext", "inputzone", "chrome"))
-            base += len(ln)
-        if focused:
-            ly = top + (line_i - first) * ls
-            cx = x + sum(self._char_w(font, ch) for ch in lines[line_i][:col])
-            self._caret_item(c, cx + 1, ly)
-
-    def _input_view(self, font, text, ins, maxw):
-        """长文本的可见区间 [start, end)：光标在视野里就不动，出界才滚。
-
-        2026-11-07 实报：长文字按 ← 时，被左边挡住的字不会往右回来。
-        老写法是"从头逐字砍到塞得下"，视图永远钉在尾，光标左移只被钳在尾巴那段开头。
-        现在按原生单行输入框的规矩走：
-        - 光标还在视野里 → 视图不动（鼠标点中间不会整段跳）；
-        - 从左边出界 → 每按一次只右移一个字，文字连续滑，不回跳；
-        - 从右边出界（打字 / End）→ 贴尾，留 2px 给光标。
-        """
-        n = len(text)
-        if n <= 0:
-            return 0, 0
-        ins = max(0, min(n, ins))
-
-        def end_from(s):
-            """从 s 起最多装到哪（宽度 ≤ maxw）。只看可见那一截，不扫全文。"""
-            e, w = s, 0.0
-            while e < n:
-                c = self._char_w(font, text[e])
-                if w + c > maxw:
-                    break
-                w += c
-                e += 1
-            return e
-
-        start = max(0, min(n - 1, getattr(self, "_input_start", 0)))
-        end = end_from(start)
-        if ins < start:
-            # 左边出界：一次只挪一个字，文字连续右滑
-            start = max(0, ins - 1)
-        elif ins >= end:
-            # 右边出界（打字 / End）：贴尾，留 2px 给光标
-            s, w = ins, 0.0
-            while s > 0:
-                c = self._char_w(font, text[s - 1])
-                if w + c > maxw - 2:
-                    break
-                w += c
-                s -= 1
-            start = s
-        elif end == n and start > 0:
-            # 尾巴已经全露出来：把左边也尽量拉回来（删字后不留一段空白）
-            w = 0.0
-            for i in range(start, n):
-                w += self._char_w(font, text[i])
-            while start > 0:
-                c = self._char_w(font, text[start - 1])
-                if w + c > maxw:
-                    break
-                w += c
-                start -= 1
-        self._input_start = start
-        return start, end_from(start)
-
-    def _draw_input_text(self, c, x, y, font, text, shift, focused) -> None:
-        """正文 + 选择高亮（Windows 那种蓝底白字）+ 插入光标。"""
-        sel = getattr(self, "_sel", None)
-        normal, picked = "#eef6ff", "#ffffff"
-        if sel:
-            a = max(0, min(len(text), sel[0] - shift))
-            b = max(0, min(len(text), sel[1] - shift))
-        else:
-            a = b = -1
-        if sel and b > a:
-            xs = x + sum(self._char_w(font, ch) for ch in text[:a])
-            xe = xs + sum(self._char_w(font, ch) for ch in text[a:b])
-            c.create_rectangle(xs - 1, y - 11, xe + 1, y + 11, fill="#0a64c8",
-                               outline="", tags=("inputtext", "chrome"))
-            if a:
-                self.text.draw(x, y, text[:a], anchor="w", fill=normal, size=11,
-                               tags=("inputtext", "inputzone", "chrome"))
-            self.text.draw(xs, y, text[a:b], anchor="w", fill=picked, size=11,
-                           tags=("inputtext", "inputzone", "chrome"))
-            if b < len(text):
-                self.text.draw(xe, y, text[b:], anchor="w", fill=normal, size=11,
-                               tags=("inputtext", "inputzone", "chrome"))
-        else:
-            self.text.draw(x, y, text, anchor="w", fill=normal, size=11,
-                           tags=("inputtext", "inputzone", "chrome"))
-        if not focused:
-            return
-        try:
-            ins = int(self._entry.index("insert")) - shift
-        except Exception:
-            ins = len(text)
-        ins = max(0, min(len(text), ins))
-        cx = x + sum(self._char_w(font, ch) for ch in text[:ins])
-        self._caret_item(c, cx + 1, y)
 
     CARET_COLOR = "#eaf4ff"
     CARET_W = 2
@@ -3088,35 +3186,37 @@ class LiveGlass:
         return None
 
     def _input_index_at(self, x, y=None):
-        """画布 (x, y) → 文本里的字符索引（和绘制同一套字宽、同一段可见区间）。
-
-        展开态是折行的：先用 y 定行，再用 x 定这一行里的第几个字（2026-12-06）。
-        """
-        text = self._entry.get() if self._entry is not None else ""
-        f = self.fonts.get(11)
-        st = getattr(self, "_input_wrap_state", None)
-        if y is not None and st and getattr(self._geo, "input_extra", 0):
-            lines, first = st["lines"], st["first"]
-            base_x, top, ls = st["x"], st["top"], st["ls"]
-            li = max(0, min(len(lines) - 1, int((y - top) // ls) + first))
-            before = sum(len(l2) for l2 in lines[:li])
+        """画布 (x, y) → 文本里的字符索引（按 token 排版；chip 占位符算一个字符）。"""
+        try:
+            text = self._entry.get() if self._entry is not None else ""
+        except Exception:
+            text = ""
+        if not text:
+            return 0
+        font = self.fonts.get(11)
+        cw = lambda ch: self._char_w(font, ch)
+        st = getattr(self, "_input_layout_state", None)
+        if not st or not st.get("lines"):
+            x0, _y0, _x1, _y1, _r = self._geo.input_shape
+            base = getattr(self, "_input_text_x", None) or (x0 + 84)
             acc = 0.0
-            for i, ch in enumerate(lines[li]):
-                w = self._char_w(f, ch)
-                if base_x + acc + w / 2 > x:
-                    return before + i
+            for i, ch in enumerate(text):
+                w = cw(ch)
+                if base + acc + w / 2 > x:
+                    return i
                 acc += w
-            return before + len(lines[li])
-        x0, _y0, _x1, _y1, _r = self._geo.input_shape
-        base = getattr(self, "_input_text_x", None) or (x0 + 84)
-        shift = getattr(self, "_input_shift", 0)
-        acc = 0.0
-        for i, ch in enumerate(text[shift:], start=shift):
-            w = self._char_w(f, ch)
-            if base + acc + w / 2 > x:
-                return i
-            acc += w
-        return len(text)
+            return len(text)
+        lines = st["lines"]
+        base = st["x"]
+        if st.get("wrapped"):
+            top, ls = st["top"], st["ls"]
+            yy = top if y is None else y
+            first = st.get("first", 0)
+            li = max(0, min(len(lines) - 1, int((yy - top) // ls) + first))
+            return index_at_x(lines, li, float(x) - base, cw)
+        start = st.get("start", 0)
+        x_off = x_at(lines, 0, start, cw)
+        return index_at_x(lines, 0, float(x) - base + x_off, cw)
 
     def _point_in_input(self, x, y) -> bool:
         """(x, y) 在不在输入框那一条里（点它才算「点中输入框」）。"""
@@ -3127,29 +3227,47 @@ class LiveGlass:
         return x0 <= x <= x1 and y0 <= y <= y1
 
     def _input_press(self, e=None):
-        """点输入栏：先判引用 chip（× 删引用、其余部分把光标放到开头），再放到点的位置。"""
-        # 2026-12-14 实报「点 chip 正文光标没动」：`_focus_input()` 自己会重画一次，
-        # 但那一笔画在**末尾**；下面 `icursor(0)` 只改 Entry 下标，不重画就还停在末尾。
-        # × 那支有 `_render_input()`，正文这支原来没有 —— 所以只有正文点不动。
-        if e is not None and self._hits.hit("quote_close", e.x, e.y):
-            self._draft_quote = None
-            self._hits.clear(("quote", "quote_close"))
-            self._focus_input()
-            try:
-                self._entry.icursor(0)
-            except Exception:
-                pass
-            self._render_input()
-            return "break"
-        if e is not None and self._hits.hit("quote", e.x, e.y):
-            self._focus_input()
-            try:
-                self._entry.icursor(0)
-            except Exception:
-                pass
-            self._render_input()
-            return "break"
+        """点输入栏：先判内联引用 chip（× 删这枚、正文把光标放到 chip 后面），再放光标。"""
+        if e is not None:
+            ok, payload = self._hits.pick("quote_close", e.x, e.y)
+            if ok and payload:
+                self._delete_quote_chip(payload)
+                return "break"
+            ok, payload = self._hits.pick("quote", e.x, e.y)
+            if ok and payload:
+                try:
+                    self._entry.icursor(int(payload[1]) + 1)
+                    if self._entry.selection_present():
+                        self._entry.selection_clear()
+                except Exception:
+                    pass
+                self._sel = None
+                self._focus_input()
+                return "break"
         self._focus_input(e)
+
+    def _delete_quote_chip(self, payload) -> None:
+        """删掉一枚 chip：Entry 里删占位符 → prune quotes → 光标落回原位 → 重画。"""
+        if self._entry is None:
+            return
+        try:
+            marker, idx = payload
+            text = self._entry.get()
+        except Exception:
+            return
+        if 0 <= idx < len(text) and text[idx] == marker:
+            pos = idx
+        else:
+            pos = text.find(marker)
+        if pos >= 0:
+            try:
+                self._entry.delete(pos, pos + 1)
+                self._entry.icursor(min(pos, len(self._entry.get())))
+            except Exception:
+                pass
+        self._draft_quotes = prune(self._entry.get(),
+                                   getattr(self, "_draft_quotes", {}) or {})
+        self._focus_input()
 
     def _input_updown(self, delta, extend=False):
         """↑/↓ 在**折行后的可见行**之间走（展开态）；`extend=True`（Shift+↑/↓）拉选区。
@@ -3172,17 +3290,14 @@ class LiveGlass:
             ins = int(self._entry.index("insert"))
         except Exception:
             return None
-        acc, line_i, col = 0, 0, 0
-        for i, ln in enumerate(lines):
-            if ins <= acc + len(ln):
-                line_i, col = i, ins - acc
-                break
-            acc += len(ln)
+        font = self.fonts.get(11)
+        cw = lambda ch: self._char_w(font, ch)
+        line_i = line_for_index(lines, ins)
+        col_x = x_at(lines, line_i, ins, cw)
         target = max(0, min(len(lines) - 1, line_i + delta))
         if target == line_i:
             return "break"
-        before = sum(len(l2) for l2 in lines[:target])
-        idx = before + min(col, len(lines[target]))
+        idx = index_at_x(lines, target, col_x, cw)
         try:
             self._entry.icursor(idx)
             if extend:
@@ -3208,7 +3323,7 @@ class LiveGlass:
             return "break"
         if TRACE:
             print(f"[trace] input updown d={delta} extend={int(extend)} ins={ins} "
-                  f"line={line_i} col={col} -> ins={idx} line={target} sel={self._sel}",
+                  f"line={line_i} x={col_x:.1f} -> ins={idx} line={target} sel={self._sel}",
                   flush=True)
         self._render_input()
         return "break"
@@ -4770,9 +4885,8 @@ class LiveGlass:
         # Shift+↑/↓：按住 Shift 上下拉选区（2026-12-07；和原生多行输入框一致）
         self._entry.bind("<Shift-Up>", lambda _e: self._input_updown(-1, extend=True))
         self._entry.bind("<Shift-Down>", lambda _e: self._input_updown(1, extend=True))
-        # 光标在正文开头时，退格 / Delete 先删引用（不让它删掉正文第一个字）
-        self._entry.bind("<BackSpace>", self._input_backspace)
-        self._entry.bind("<Delete>", self._input_delete)
+        # 引用 chip 就是 Entry 文本里的一个占位字符：退格 / Delete / 选区删除由 Entry
+        # 原生做掉，下一次 render 用 prune() 把不在文本里的 quote 清掉。
         self._entry.bind("<Control-v>", self._paste_image)
         self._entry.bind("<Control-V>", self._paste_image)
         self._entry.bind("<FocusIn>", lambda _e: self._on_input_focus(True))
@@ -6172,10 +6286,11 @@ class LiveGlass:
         # 就看不见它 —— 反过来，"看不见状态行"本身就等于"已经不在底部"。
         # 展开态不画：那时视口里只有展开的那一条，底下挂个「已完成」很怪。
         if expanded is None and entries:
-            status = self._status_text(getattr(self, "_bound_full", ""))
+            status = self._status_info(getattr(self, "_bound_full", ""))
             if status:
                 y += 10
-                entries.append({"kind": "status", "text": status, "list_y": y, "h": 28})
+                entries.append({"kind": "status", "text": status["text"],
+                                "tone": status["tone"], "list_y": y, "h": 28})
                 y += 28
         return entries, y
 
@@ -6210,11 +6325,11 @@ class LiveGlass:
         selmap = self._selection_ranges()
         for e in getattr(self, "_feed_entries", []):
             if e.get("kind") == "status":
-                # ① 居中一行灰字：整行落在视口里才画（半行字比没有更难看）
+                # ① 居中一行（小图标 + 文字）：整行落在视口里才画（半行字比没有更难看）
                 sy = view_top + e["list_y"] - scroll
                 if sy >= view_top and sy + e["h"] <= view_bottom:
-                    self.text.draw(w // 2, sy + e["h"] / 2, e["text"], anchor="center",
-                                   fill="#7f8b9c", size=10, tags=("bubbles",))
+                    self._paint_status(self.canvas, self.text, w // 2,
+                                       sy + e["h"] / 2, e, ("bubbles",))
                 continue
             if e.get("kind") == "notice":
                 # 居中「系统提示」气泡：圆角底板 + 文字居中，无头像无时间戳。
@@ -8732,10 +8847,11 @@ class LiveGlass:
             y += stamp_h + body + (30 if source else 10)
         # ① 回顾窗同样在最新气泡下面挂一行状态（用户 2026-11-06 要求：主窗 + 回顾窗）
         if st.get("expanded") is None and out:
-            status = self._status_text(str(st.get("sid") or ""))
+            status = self._status_info(str(st.get("sid") or ""))
             if status:
                 y += 10
-                out.append({"kind": "status", "text": status, "list_y": y, "h": 28})
+                out.append({"kind": "status", "text": status["text"],
+                            "tone": status["tone"], "list_y": y, "h": 28})
                 y += 28
         return out, y
 
@@ -8760,9 +8876,8 @@ class LiveGlass:
             if e.get("kind") == "status":
                 sy = top + e["list_y"] - scroll
                 if sy >= top and sy + e["h"] <= bottom:
-                    st["text"].draw(st["w"] // 2, sy + e["h"] / 2, e["text"], anchor="center",
-                                    fill="#7f8b9c", size=10, tags=("hbody",),
-                                    shadow=False, adapt=False, per_char=False)
+                    self._paint_status(c, st["text"], st["w"] // 2,
+                                       sy + e["h"] / 2, e, ("hbody",))
                 continue
             is_open = bool(e.get("is_open"))
             # 展开态（2026-11-06 用户要求 ⑥）：时间戳 / 收回钉在视口顶，内容从它下面滚

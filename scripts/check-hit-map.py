@@ -93,8 +93,8 @@ def main():
         % menu.count("self._hits.pick("))
 
     ipress = method_body("_input_press")
-    assert 'self._hits.hit("quote_close"' in ipress and 'self._hits.hit("quote",' in ipress, (
-        "`_input_press` 里引用 chip 没走 hit(quote_close) / hit(quote)")
+    assert 'self._hits.pick("quote_close"' in ipress and 'self._hits.pick("quote",' in ipress, (
+        "`_input_press` 里引用 chip 没走 pick(quote_close) / pick(quote)（内联后可有多枚）")
 
     toggle = method_body("_toggle_collapse_tk")
     assert 'self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img"))' in toggle, (
