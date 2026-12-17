@@ -10,6 +10,7 @@ import { createRunner, SCENE_OPTS, PACES, DEFAULT_PACE, DEFAULT_QUALITY } from '
 import { resolveFfmpeg } from './binaries.js';
 import { parseRegion } from './layout.js';
 import { seeNowToolSpec, TOOL_TIMEOUT_MS, DEFAULT_BLOCK_SEC, TOOL_NAME, ACTION_VALUES } from './tool-spec.js';
+import { registerSeeNowSkill } from './see-now-skill.js';
 import { interjectNote, relayInstruction, relaySendText, splitImageMarkdown, noteInterjected, replyReminder, clearInterjected } from './interject.js';
 import { appendSpoken, appendChat, appendNotice, lastSaidNote, lastSaidText, chatDir, chatWatcherShared,
          chatWaiterCount, isFloatUserEntry, markDelivered, pendingStartupEntries, relaySeenHas, markRelaySeen } from './chat.js';
@@ -3574,6 +3575,21 @@ async function registerAll(ctx) {
   });
   if (typeof disposeCommand === 'function') disposers.push(disposeCommand);
   else log(`/${COMMAND_NAME} 没注册：宿主没有 commands 服务（不影响 see_now 工具）`);
+
+  /**
+   * 随包操作手册（`skills/see-now/SKILL.md`，2026-12-18）：schema 只留最小语义，
+   * 完整 action / 参数细节放这里，宿主有 skill 服务就注册成运行时技能（按需加载）。
+   * `skills` 不进 inject：拿不到或 register 抛错只记日志，see_now 照常可用。
+   */
+  try {
+    const offSkill = registerSeeNowSkill(serviceOf(ctx, 'skills'), { log });
+    if (typeof offSkill === 'function') {
+      disposers.push(offSkill);
+      log('已注册技能 see-now（随包操作手册）');
+    }
+  } catch (e) {
+    log(`技能 see-now 注册出错（不影响 see_now 工具）：${e?.message ?? e}`);
+  }
 
   return () => { for (const d of disposers.reverse()) d?.(); };
 }

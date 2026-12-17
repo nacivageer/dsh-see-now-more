@@ -705,7 +705,8 @@ DSH 的进程树里 —— 杀完旧进程、新进程还没起来的那几秒�
 | `read` / `threshold` / `window` | 配 `bloodbar`：读一次比例 / 低血阈值（默认 0.3）/ 按窗口标题抓（默认抓屏幕） |
 | `x` `y` `label` `shape` `wait` `waitMs` `radius` | 配 `pointer`：指哪、写什么、等什么信号，见下 |
 
-模型看到的这份说明有体积预算（每一步都在前缀里重发），所以 schema 里只留决策点，
+模型看到的这份说明有体积预算（每一步都在前缀里重发），所以 schema 里只留决策点与最小语义；
+完整操作手册是随包发布的 `skills/see-now/SKILL.md`（插件加载时注册成 `see-now` 技能，模型按需加载），
 实现细节和实测数据都在 docs；预算本身见 [docs/决策记录.md](./docs/决策记录.md)。
 
 ### 只看一块（`region` / `action:"region"`）
