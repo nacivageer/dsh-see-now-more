@@ -194,6 +194,7 @@ from delivery_receipts import (
     TIP_FALLBACK_EDGE as _DELIVERY_TIP_FALLBACK_EDGE,
     TIP_FALLBACK_FILL as _DELIVERY_TIP_FALLBACK_FILL,
     TIP_FILL as _DELIVERY_TIP_FILL,
+    choose_tip_position as _delivery_choose_tip,
     parse_lines as _parse_delivered_lines,
     reason_text as _delivery_reason_text,
     send_view as _delivery_send_view,
@@ -605,6 +606,10 @@ class HitMap:
             if rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]:
                 return True, payload
         return False, None
+
+    def entries(self, kind: str):
+        """列表型命中区的 `(rect, payload)` 只读副本（投递提示卡避让气泡用）。"""
+        return list(self._r.get(kind) or ())
 
     def clear(self, kinds):
         """状态切换时把一整批命中区收掉（收起/隐藏这类，坐标已经对不上）。"""
@@ -2296,8 +2301,9 @@ class LiveGlass:
         self._draw_delivery_tip(key, rect)
 
     def _draw_delivery_tip(self, key, rect) -> None:
-        """画提示卡：优先贴在胶囊左侧（带指向胶囊的小三角），左侧放不下才回到
-        胶囊上方 / 下方。两行以内：状态 + 折行后的短原因。
+        """画提示卡：按可见气泡的重叠面积选位置（纯函数 `choose_tip_position`）——
+        左侧、上方三对齐、下方三对齐、左侧留白列，取挡正文最少者并带指向胶囊的三角 /
+        细线。两行以内：状态 + 按语义折行的短原因。
 
         临时 Canvas 层（tag `deliverytip`），不参与气泡排版 / 滚动高度。
         只给 `failed` / `unknown` 且带原因的回执画；其它状态不画。
@@ -2324,7 +2330,7 @@ class LiveGlass:
 
         ax0, ay0, ax1, ay1 = rect
         geo_w = int(getattr(self._geo, "width", 0) or 0) or 480
-        pad_x, pad_y, title_gap = 14.0, 12.0, 5.0
+        pad_x, pad_y, title_gap = 12.0, 12.0, 5.0
         # 行高必须按实际字体度量取（高 DPI 下 10pt 的行高明显大于 18px，写死会两行叠字）
         try:
             label_h = max(18.0, float(f_label.metrics("linespace")))
@@ -2357,40 +2363,68 @@ class LiveGlass:
         if not view_bottom:
             view_bottom = int(getattr(self._geo, "height", 0) or 0) or 400
 
-        # 1) 首选：贴胶囊左侧（避开上一条 / 本条气泡的正文），带指针连到胶囊
-        side = False
-        gap = 8.0
-        x1 = float(ax0) - gap
-        x0 = x1 - card_w
-        if x0 >= 8.0:
-            side = True
-            cap_cy = (float(ay0) + float(ay1)) / 2.0
-            y0 = cap_cy - card_h / 2.0
-            y0 = max(float(view_top) + 4.0,
-                     min(y0, float(view_bottom) - 4.0 - card_h))
-            y1 = y0 + card_h
-            cy_draw = max(y0 + 8.0, min(cap_cy, y1 - 8.0))
-        else:
-            # 2) 左侧放不下：贴胶囊上方，上方不够翻到下方；水平夹在窗内
+        # 按可见气泡的重叠面积选位置（2026-12-24 晚再改）：固定「左置」会同时盖住上下两条
+        # 消息，改成避让正文：左侧、上方三对齐、下方三对齐、左侧留白列，取挡得最少者。
+        try:
+            bubble_items = self._hits.entries("bubble")
+        except Exception:
+            bubble_items = []
+        bubbles = [r for r, _e in bubble_items]
+        primary = None
+        for r, ent in bubble_items:
+            if isinstance(ent, dict) and str(ent.get("key") or "") == str(key):
+                primary = r
+                break
+        bounds = (8.0, float(view_top) + 4.0, float(geo_w) - 8.0, float(view_bottom) - 4.0)
+        try:
+            pos = _delivery_choose_tip(card_w, card_h, (ax0, ay0, ax1, ay1),
+                                       bounds, bubbles, primary)
+        except Exception as exc:
+            print("deliverytip choose failed:", repr(exc), flush=True)
+            pos = None
+        if os.environ.get("DSH_SEE_TIP_DEBUG"):
+            print(f"[tip] key={key} cap={(ax0, ay0, ax1, ay1)} card=({card_w:.1f},{card_h:.1f}) "
+                  f"pos={pos} primary={primary}", flush=True)
+        if pos is None:
             x0 = max(8.0, min(float(ax0), float(geo_w) - 8.0 - card_w))
             y0 = float(ay0) - 6.0 - card_h
             if y0 < float(view_top) + 4.0:
                 y0 = float(ay1) + 6.0
-            y0 = max(float(view_top) + 4.0,
-                     min(y0, float(view_bottom) - 4.0 - card_h))
-            y1 = y0 + card_h
-            x1 = x0 + card_w
-            cy_draw = (y0 + y1) / 2.0
+            y0 = max(float(view_top) + 4.0, min(y0, float(view_bottom) - 4.0 - card_h))
+            pos = {"x0": x0, "y0": y0, "x1": x0 + card_w, "y1": y0 + card_h,
+                   "pointer": "down", "connector": False}
+        x0, y0, x1, y1 = pos["x0"], pos["y0"], pos["x1"], pos["y1"]
+        pointer = pos.get("pointer") or "down"
+        cap_cx = (float(ax0) + float(ax1)) / 2.0
+        cap_cy = (float(ay0) + float(ay1)) / 2.0
         try:
             c.create_polygon(self._rounded_points(x0, y0, x1, y1, 10, 4),
                              fill=fill, outline=edge, smooth=True,
                              tags=("deliverytip",))
-            if side:
-                # 指向胶囊的归属三角（底边贴在卡片右边上）
-                c.create_polygon((x1 - 0.5, cy_draw - 6.0, x1 - 0.5, cy_draw + 6.0,
-                                  x1 + 7.0, cy_draw),
-                                 fill=fill, outline=edge,
-                                 tags=("deliverytip",))
+            if pointer == "right":
+                py = max(y0 + 8.0, min(cap_cy, y1 - 8.0))
+                c.create_polygon((x1 - 0.5, py - 6.0, x1 - 0.5, py + 6.0,
+                                  x1 + 7.0, py),
+                                 fill=fill, outline=edge, tags=("deliverytip",))
+                if pos.get("connector"):
+                    # dock_left：离胶囊较远，用细线从三角尖连到胶囊左边
+                    c.create_line(x1 + 7.0, py, max(x1 + 7.0, float(ax0) - 2.0), cap_cy,
+                                  fill=edge, width=1, tags=("deliverytip",))
+            elif pointer == "down":
+                px = max(x0 + 10.0, min(cap_cx, x1 - 10.0))
+                c.create_polygon((px - 6.0, y1 - 0.5, px + 6.0, y1 - 0.5,
+                                  px, y1 + 7.0),
+                                 fill=fill, outline=edge, tags=("deliverytip",))
+            elif pointer == "up":
+                px = max(x0 + 10.0, min(cap_cx, x1 - 10.0))
+                c.create_polygon((px - 6.0, y0 + 0.5, px + 6.0, y0 + 0.5,
+                                  px, y0 - 7.0),
+                                 fill=fill, outline=edge, tags=("deliverytip",))
+            elif pointer == "left":
+                py = max(y0 + 8.0, min(cap_cy, y1 - 8.0))
+                c.create_polygon((x0 + 0.5, py - 6.0, x0 + 0.5, py + 6.0,
+                                  x0 - 7.0, py),
+                                 fill=fill, outline=edge, tags=("deliverytip",))
             ly = y0 + pad_y + label_h / 2.0
             c.create_oval(x0 + pad_x, ly - 3.0, x0 + pad_x + dot_w, ly + 3.0,
                           fill=view["color"], outline="", tags=("deliverytip",))
@@ -2403,8 +2437,8 @@ class LiveGlass:
                 self.text.draw(x0 + pad_x, ry, line, anchor="w", fill="#dfe9f6",
                                size=9, tags=("deliverytip",), adapt=False, per_char=False)
             c.tag_raise("deliverytip")
-        except Exception:
-            pass
+        except Exception as exc:
+            print("deliverytip draw failed:", repr(exc), flush=True)
 
     # ---- 感官状态：标题栏分割线下面那行固定小字（2026-11-06 用户要求） ----
 
@@ -6722,6 +6756,8 @@ class LiveGlass:
             if rect:
                 self._delivery_tip = pin
                 self._draw_delivery_tip(pin, rect)
+            elif os.environ.get("DSH_SEE_TIP_DEBUG"):
+                print(f"[tip-pin] no rect for {pin}; have={list(getattr(self, '_send_rects', {}))}", flush=True)
 
     def _redraw_bubbles(self) -> None:
         """滚动专用：只重建气泡/文字图元，不碰几何、底图和输入框。"""

@@ -126,10 +126,10 @@ def test_send_view_labels_colours_and_stale():
 
 
 def test_reason_text():
-    assert dr.reason_text("timeout") == "暂未收到确认，消息可能已送达。"
-    assert dr.reason_text("flush-failed") == "消息已排队，保存结果尚未确认。"
-    assert dr.reason_text("resolve-failed") == "找不到关联的会话，请检查会话绑定。"
-    assert dr.reason_text("no-session-id") == "找不到关联的会话，请检查会话绑定。"
+    assert dr.reason_text("timeout") == "暂未收到确认，\n消息可能已送达。"
+    assert dr.reason_text("flush-failed") == "消息已排队，\n保存结果尚未确认。"
+    assert dr.reason_text("resolve-failed") == "找不到关联的会话，\n请检查会话绑定。"
+    assert dr.reason_text("no-session-id") == "找不到关联的会话，\n请检查会话绑定。"
     assert dr.reason_text("no-session-controller") == "会话服务尚未就绪。"
     assert dr.reason_text("unknown") == "原因未知。"
     assert dr.reason_text("foo-bar") == "foo-bar"
@@ -143,6 +143,9 @@ def test_wrap_lines_and_tip_palette():
     measure = lambda s: len(s) * 10
     assert dr.wrap_lines("", measure, 100) == []
     assert dr.wrap_lines("abc", measure, 100, 2) == ["abc"]
+    # 显式换行且每行放得下 → 按语义分行（不把「可能 / 已送达」拆开）
+    assert dr.wrap_lines("暂未收到确认，\n消息可能已送达。", measure, 200, 2) == \
+        ["暂未收到确认，", "消息可能已送达。"]
     lines = dr.wrap_lines("一二三四五六七八九十甲乙丙丁戊", measure, 100, 2)
     assert lines == ["一二三四五六七八九十", "甲乙丙丁戊"], lines
     long_lines = dr.wrap_lines("一" * 30, measure, 100, 2)
@@ -154,6 +157,49 @@ def test_wrap_lines_and_tip_palette():
     assert dr.TIP_FILL["unknown"] != dr.TIP_FILL["failed"]
     assert dr.TIP_EDGE["unknown"] != "#e05a5a"
     assert set(dr.TIP_FILL) == {"failed", "unknown"}
+
+
+def test_choose_tip_position_avoids_messages():
+    bounds = (8.0, 84.0, 612.0, 560.0)
+    # fixture（620 宽）里的「结果待核」：上一条助手气泡在左（x 43..365, y 238..273），
+    # 本条用户气泡在右（x 195..578, y 318..380），胶囊在 (365,296,475,316)。
+    # 卡 128x85：left 会压到气泡；above_left (x=365..493, y=203..288) 与助手气泡
+    # 只在 x=365 处相接（无面积重叠）→ 0 重叠。
+    pos = dr.choose_tip_position(
+        128, 87, (365, 296, 475, 316), bounds,
+        [(43, 238, 365, 273), (195, 318, 578, 380)], primary=(195, 318, 578, 380))
+    assert pos["placement"] == "above_left", pos
+    assert pos["score"] == 0, pos
+    assert pos["pointer"] == "down" and not pos["connector"]
+    assert pos["x0"] == 365 and abs(pos["y1"] - (296 - 8)) < 0.01
+    # 同样布局，若把胶囊放回 560 宽真实窗的位置，above_left 仍应优先被选中（不遮气泡）
+    # 「发送失败」：上一条用户气泡 y 318..382，本条用户气泡 y 445..505，都在 x 195..578；
+    # 胶囊 (360,405,470,425)，卡 140x85 → 左侧贴胶囊仍会压住气泡，dock_left
+    # (x=8..148) 落在左侧留白列 → 0 重叠，且需细线连到胶囊。
+    pos2 = dr.choose_tip_position(
+        140, 85, (360, 405, 470, 425), bounds,
+        [(195, 318, 578, 382), (195, 445, 578, 505)], primary=(195, 445, 578, 505))
+    assert pos2["placement"] == "dock_left", pos2
+    assert pos2["score"] == 0 and pos2["connector"] is True and pos2["pointer"] == "right"
+    assert pos2["x0"] == 8 and abs((pos2["y0"] + pos2["y1"]) / 2 - 415) < 0.01
+    # 没有气泡：左侧贴胶囊（第一候选）0 重叠；绝不允许盖住胶囊本身
+    pos3 = dr.choose_tip_position(128, 85, (365, 296, 475, 316), bounds, [], None)
+    assert pos3["placement"] == "left" and pos3["score"] == 0, pos3
+    assert pos3["x1"] <= 365 - 8 + 0.01
+    cap = (365, 296, 475, 316)
+    for p in (pos, pos2, pos3):
+        r = (p["x0"], p["y0"], p["x1"], p["y1"])
+        assert dr._rect_overlap(r, cap) == 0, "提示卡盖住了胶囊：%r" % (p,)
+    # 实际字宽（620 窗）时 unknown 卡 168x104：above_left 会压到最上面那条用户气泡
+    # （x365..533, y173..277 × y128..203 → 5040）；dock_left_top (x8..176, y285..389)
+    # 落到助手气泡下方、右侧气泡左侧的留白 → 0 重叠。
+    w_bubbles = [(194, 128, 582, 203), (40, 234, 360, 279),
+                 (194, 310, 582, 386), (194, 416, 582, 492)]
+    pos4 = dr.choose_tip_position(168, 104, (365, 285, 480, 305), (8, 84, 612, 604),
+                                  w_bubbles, primary=w_bubbles[2])
+    assert pos4["placement"] == "dock_left_top" and pos4["score"] == 0, pos4
+    assert pos4["x0"] == 8 and pos4["y0"] == 285
+    assert pos4["connector"] is True and pos4["pointer"] == "right"
 
 
 # ---------------------------------------------------------------- 2. 源码守卫
@@ -200,13 +246,16 @@ def test_tip_draw_and_lifecycle():
     for expected in ('tags=("deliverytip",)', '_DELIVERY_TIP_FILL', '_DELIVERY_TIP_EDGE',
                      'fill="#dfe9f6"', 'tag_raise("deliverytip")', 'view["tip"]',
                      "_delivery_reason_text(view[\"reason\"])", "adapt=False", "per_char=False",
-                     "_delivery_wrap_lines(", "x0 >= 8.0", "x1 = float(ax0) - gap",
-                     "c.create_polygon((x1 - 0.5, cy_draw - 6.0", "bold=True"):
+                     "_delivery_wrap_lines(", "bold=True", "_delivery_choose_tip(",
+                     'self._hits.entries("bubble")', "primary = r",
+                     'pointer == "right"', 'pointer == "down"', 'pointer == "up"',
+                     'pointer == "left"', "c.create_line(x1 + 7.0"):
         assert expected in tip, "提示卡绘制缺 %s" % expected
-    # 先试左侧，左侧放不下才走「上方 / 下方」回退
-    assert tip.index("x0 >= 8.0") < tip.index("y0 = float(ay0) - 6.0 - card_h"), \
-        "提示卡没有优先放左侧"
-    assert "pad_x, pad_y, title_gap = 14.0, 12.0, 5.0" in tip, "提示卡内边距/标题间距没放宽"
+    # 位置不再写死「左侧优先」，而是按可见气泡重叠面积选；拿不到命中表时仍有回退布局
+    assert "x0 >= 8.0" not in tip and "cy_draw" not in tip, "还留着写死的左置布局"
+    assert tip.index("_delivery_choose_tip(") < tip.index('pointer == "right"')
+    assert "pad_x, pad_y, title_gap = 12.0, 12.0, 5.0" in tip, "提示卡内边距/标题间距被改回去了"
+    assert "def entries(self, kind: str):" in SRC, "HitMap 缺 entries（提示卡避让气泡用）"
     assert "delete(\"deliverytip\")" in method_body("_hide_delivery_tip")
     toggle = method_body("_toggle_delivery_tip")
     assert 'if getattr(self, "_delivery_tip", None) == key:' in toggle
@@ -243,6 +292,7 @@ def _fake_win():
             self.items = []   # (kind, kwargs)
             self.polys = []   # (pts, kwargs) for geometry asserts
             self.ovals = []   # (args, kwargs)
+            self.lines = []   # (args, kwargs)
 
         def delete(self, tag):
             self.items = [it for it in self.items
@@ -250,6 +300,8 @@ def _fake_win():
             self.polys = [it for it in self.polys
                           if tag not in it[1].get("tags", ())]
             self.ovals = [it for it in self.ovals
+                          if tag not in it[1].get("tags", ())]
+            self.lines = [it for it in self.lines
                           if tag not in it[1].get("tags", ())]
 
         def create_polygon(self, pts, **kw):
@@ -259,6 +311,10 @@ def _fake_win():
         def create_oval(self, *a, **kw):
             self.items.append(("oval", kw))
             self.ovals.append((tuple(a), kw))
+
+        def create_line(self, *a, **kw):
+            self.items.append(("line", kw))
+            self.lines.append((tuple(a), kw))
 
         def tag_raise(self, tag):
             pass
@@ -289,6 +345,7 @@ def _fake_win():
     w.text = FakeText()
     w._delivery_tip = None
     w._send_rects = {}
+    w._hits = HitMap()
 
     view_map = {
         "1": {"state": "unknown", "label": "结果待核", "color": "#8e9db2",
@@ -309,63 +366,94 @@ def test_fakewin_toggle_draw():
     w._send_rects = {"1": (400.0, 200.0, 480.0, 216.0),
                      "2": (400.0, 300.0, 480.0, 316.0),
                      "3": (400.0, 300.0, 460.0, 316.0)}
-    # 开卡：unknown + timeout → 优先放胶囊左侧，带指向胶囊的三角；灰蓝点不是红
+    # 没有气泡数据时：仍可用（第一候选是胶囊左侧）+ 两行语义文案不叠字
     cls._toggle_delivery_tip(w, "1")
     assert w._delivery_tip == "1"
     polys = w.canvas.polys
-    assert len(polys) == 2, "左侧提示卡 = 圆角底板 + 指向胶囊的三角"
+    assert len(polys) == 2, "提示卡 = 圆角底板 + 指向胶囊的三角"
     card_pts, card_kw = polys[0]
     tri_pts, tri_kw = polys[1]
     assert card_kw["tags"] == ("deliverytip",) and tri_kw["tags"] == ("deliverytip",)
     assert card_kw["fill"] == dr.TIP_FILL["unknown"], card_kw
     assert card_kw["outline"] == dr.TIP_EDGE["unknown"], card_kw
-    assert max(card_pts[0::2]) <= 400.0 - 8.0 + 0.01, "提示卡应在胶囊左侧"
+    assert max(card_pts[0::2]) <= 400.0 - 8.0 + 0.01, "无气泡时提示卡在胶囊左侧"
     assert min(card_pts[1::2]) < 208 < max(card_pts[1::2]), "提示卡应垂直对到胶囊所在行"
     assert max(tri_pts[0::2]) > 400.0 - 8.0, "三角要指向胶囊"
     ovals = w.canvas.ovals
     assert len(ovals) == 1 and ovals[0][1]["fill"] == "#8e9db2", "unknown 应画灰蓝点，不是红"
-    assert len(w.text.drawn) == 2
-    first, second = w.text.drawn
+    assert len(w.text.drawn) == 3
+    first, second, third = w.text.drawn
     assert first[2] == "结果待核" and first[3]["fill"] == "#8e9db2"
     assert first[3]["bold"] is True and first[3]["size"] == 10
-    assert second[2] == "暂未收到确认，消息可能已送达。" and second[3]["fill"] == "#dfe9f6"
+    assert second[2] == "暂未收到确认，" and third[2] == "消息可能已送达。"
+    assert second[3]["fill"] == "#dfe9f6" and third[3]["fill"] == "#dfe9f6"
     assert first[3]["adapt"] is False and second[3]["adapt"] is False
     # 再点同一枚 → 关闭，tag 清空
     cls._toggle_delivery_tip(w, "1")
     assert w._delivery_tip is None
     assert not w.canvas.items and not w.canvas.polys and not w.canvas.ovals
-    # 点另一枚：failed + resolve-failed → 红点、暗红底/边 + 新文案
-    cls._toggle_delivery_tip(w, "2")
-    assert w._delivery_tip == "2"
-    oval = w.canvas.ovals[0][1]
-    assert oval["fill"] == "#e05a5a"
-    assert w.text.drawn[-1][2] == "找不到关联的会话，请检查会话绑定。"
-    assert w.canvas.polys[0][1]["fill"] == dr.TIP_FILL["failed"]
-    assert w.canvas.polys[0][1]["outline"] == dr.TIP_EDGE["failed"]
-    assert len(w.canvas.items) == 3, "左侧提示卡 = 底板 + 三角 + 状态点（文字走 FakeText）"
-    # delivered / 无原因 → 点了也不开卡
-    cls._toggle_delivery_tip(w, "3")
-    assert w._delivery_tip is None
-    cls._toggle_delivery_tip(w, "4")
-    assert w._delivery_tip is None
-    assert not w.canvas.items
 
-    # 窄窗 + 胶囊靠左 → 左侧放不下，回退到上方/下方，不出三角；原因折成两行
+    # 真实布局形状（620 宽）：unknown + timeout → above_left，不压任何气泡
+    w3, cls = _fake_win()
+    w3._geo.width = 620
+    w3._view = (84.0, 620.0)
+    w3._send_rects = {"1": (365.0, 296.0, 475.0, 316.0)}
+    w3._hits.set_list("bubble", [])
+    w3._hits.add("bubble", (43.0, 238.0, 365.0, 273.0), {"key": "assistant"})
+    w3._hits.add("bubble", (195.0, 318.0, 578.0, 380.0), {"key": "1"})
+    cls._toggle_delivery_tip(w3, "1")
+    assert w3._delivery_tip == "1"
+    card_pts, _kw = w3.canvas.polys[0]
+    tri_pts, _kw = w3.canvas.polys[1]
+    # 假字体量出来卡宽 100、高 85 → x=365..465, y=203..288（胶囊上方）
+    assert min(card_pts[0::2]) == 365.0 and abs(max(card_pts[1::2]) - 288.0) < 0.01, card_pts
+    assert max(tri_pts[1::2]) > max(card_pts[1::2]), "上方提示卡的三角应朝下指向胶囊"
+    assert not w3.canvas.lines, "贴得近不需要连接线"
+
+    # failed + resolve-failed：两侧气泡都占着，dock_left（左侧留白列）0 重叠 + 细线连到胶囊
+    w4, cls = _fake_win()
+    w4._geo.width = 620
+    w4._view = (84.0, 620.0)
+    w4._send_rects = {"2": (360.0, 405.0, 470.0, 425.0),
+                      "3": (360.0, 405.0, 450.0, 425.0),
+                      "4": (360.0, 405.0, 450.0, 425.0)}
+    w4._hits.set_list("bubble", [])
+    w4._hits.add("bubble", (195.0, 318.0, 578.0, 382.0), {"key": "other"})
+    w4._hits.add("bubble", (195.0, 445.0, 578.0, 505.0), {"key": "2"})
+    cls._toggle_delivery_tip(w4, "2")
+    assert w4._delivery_tip == "2"
+    card_pts, kw = w4.canvas.polys[0]
+    assert min(card_pts[0::2]) == 8.0, "应落在左侧留白列（x0=8）"
+    assert kw["fill"] == dr.TIP_FILL["failed"] and kw["outline"] == dr.TIP_EDGE["failed"]
+    assert len(w4.canvas.lines) == 1, "dock_left 应画细线连到胶囊"
+    line_args, line_kw = w4.canvas.lines[0]
+    assert line_kw["tags"] == ("deliverytip",)
+    assert max(line_args[:2]) > min(card_pts[0::2]) and line_args[2] == 360.0 - 2.0
+    assert [t[2] for t in w4.text.drawn] == [
+        "发送失败", "找不到关联的会话，", "请检查会话绑定。",
+    ], [t[2] for t in w4.text.drawn]
+    assert w4.canvas.ovals[0][1]["fill"] == "#e05a5a"
+
+    # delivered / 无原因 → 点了也不开卡
+    cls._toggle_delivery_tip(w4, "3")
+    assert w4._delivery_tip is None
+    cls._toggle_delivery_tip(w4, "4")
+    assert w4._delivery_tip is None
+    assert not w4.canvas.items
+
+    # 窄窗 + 胶囊靠左 → 左侧放不下，自动改用上方（三角朝下）；文案按语义两行
     w2, cls = _fake_win()
     w2._geo.width = 200
-    w2._send_rects = {"1": (120.0, 200.0, 180.0, 216.0)}
+    w2._send_rects = {"1": (60.0, 200.0, 120.0, 216.0)}
     before = len(w2.text.drawn)
     cls._toggle_delivery_tip(w2, "1")
     assert w2._delivery_tip == "1"
-    assert len(w2.canvas.polys) == 1, "回退布局不应画指向三角"
-    assert len(w2.canvas.ovals) == 1
+    assert len(w2.canvas.polys) == 2 and len(w2.canvas.ovals) == 1
+    card_pts, _kw = w2.canvas.polys[0]
+    tri_pts, _kw = w2.canvas.polys[1]
+    assert max(tri_pts[1::2]) > max(card_pts[1::2]), "窄窗应改放到上方，三角朝下"
     new_texts = w2.text.drawn[before:]
-    assert len(new_texts) == 3, "回退布局：标题 1 行 + 原因折 2 行，实得 %r" % ([t[2] for t in new_texts],)
-    assert new_texts[0][2] == "结果待核"
-    assert "".join(t[2] for t in new_texts[1:]) == "暂未收到确认，消息可能已送达。"
-    assert all(t[2] != "" for t in new_texts)
-    body = method_body("_draw_delivery_tip")
-    assert "if y0 < float(view_top) + 4.0:" in body and "y0 = float(ay1) + 6.0" in body
+    assert [t[2] for t in new_texts] == ["结果待核", "暂未收到确认，", "消息可能已送达。"]
 
 
 def test_fakewin_send_state_and_wiring():
@@ -415,6 +503,7 @@ def main():
     test_send_view_labels_colours_and_stale()
     test_reason_text()
     test_wrap_lines_and_tip_palette()
+    test_choose_tip_position_avoids_messages()
     test_load_and_state_wiring()
     test_draw_send_state_and_hits()
     test_tip_draw_and_lifecycle()
