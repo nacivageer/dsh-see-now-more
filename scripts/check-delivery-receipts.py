@@ -157,6 +157,9 @@ def test_wrap_lines_and_tip_palette():
     assert dr.TIP_FILL["unknown"] != dr.TIP_FILL["failed"]
     assert dr.TIP_EDGE["unknown"] != "#e05a5a"
     assert set(dr.TIP_FILL) == {"failed", "unknown"}
+    # 可点胶囊的 info 符号：失败叹号、待核问号（颜色仍由 send_view 的状态色给）
+    assert dr.TIP_GLYPH == {"failed": "!", "unknown": "?"}
+    assert dr.TIP_GLYPH["failed"] == "!" and dr.TIP_GLYPH["unknown"] == "?"
 
 
 def test_choose_tip_position_avoids_messages():
@@ -222,12 +225,22 @@ def test_draw_send_state_and_hits():
     assert 'view["tip"]' in draw and '"sendstate"' in draw, "没给可点胶囊登记命中区"
     assert 'self._send_rects[key] = rect' in draw
     assert "self._hits.add(\"sendstate\", rect, key)" in draw
-    assert 'extra = 18 if view["tip"] else 0' in draw, "可点胶囊没给 12px info 圆标留位"
-    assert "ix, ir = x1 - 13.0, 6.0" in draw, "info 圆标不是 12px（半径 6）"
+    assert 'stamp_ls = float(f9.metrics("linespace"))' in draw, "胶囊高度没按实际字体行高走"
+    assert "icon_d = max(12.0, min(18.0, cap_h - 4.0)) if view[\"tip\"] else 0.0" in draw, \
+        "info 圆标没按行高 / DPI 缩放"
+    assert "cap_h = max(16.0, min(24.0, stamp_ls - 2.0))" in draw, "胶囊高度没跟 DPI 走"
+    assert "ir = icon_d / 2.0" in draw, "info 圆标半径不是按直径算"
+    assert "ix = x1 - icon_margin - ir" in draw, "info 圆标位置没按直径/边距算"
     assert "create_oval(ix - ir, cy - ir, ix + ir, cy + ir" in draw, "info 圆标缺圆环"
-    assert "create_line(ix, cy - 0.4, ix, cy + 3.3" in draw, "info 圆标缺几何「i」竖线"
+    assert '_DELIVERY_TIP_GLYPH.get(view["state"], "?")' in draw, "info 圆内符号没按状态区分"
+    assert "glyph_px = max(9, int(round(icon_d * 0.72)))" in draw, "符号像素字号没跟圆标直径走"
+    assert "self.canvas.create_text(ix, cy, text=glyph, fill=col" in draw, "info 圆内没画问号 / 叹号"
+    assert "font=self.fonts.spec(-glyph_px, True)" in draw, "info 符号不是按像素字号居中"
+    assert "create_oval(ix - dot_r" not in draw and "create_line(ix, cy - ir * 0.06" not in draw, \
+        "还在画旧的几何「i」"
     assert 'self.text.draw(ix, cy, "i"' not in draw, "还在小圆里塞字体字符"
-    assert "stamp_y - 1, stamp_y + 19" in draw, "胶囊高度还是偏紧的 16px"
+    assert "extra = (icon_margin + icon_d - 2.0) if view[\"tip\"] else 0.0" in draw, \
+        "可点胶囊没按 icon 直径给圆标留位"
     paint = method_body("_paint_bubbles")
     assert 'self._hits.set_list("sendstate", [])' in paint, "每帧没重置 sendstate 命中区"
     assert "self._send_rects = {}" in paint
@@ -258,7 +271,10 @@ def test_tip_draw_and_lifecycle():
     assert tip.index("_delivery_choose_tip(") < tip.index('pointer == "right"')
     assert "pad_x, pad_y, title_gap = 12.0, 12.0, 5.0" in tip, "提示卡内边距/标题间距被改回去了"
     assert "def entries(self, kind: str):" in SRC, "HitMap 缺 entries（提示卡避让气泡用）"
-    assert "delete(\"deliverytip\")" in method_body("_hide_delivery_tip")
+    hide_body = method_body("_hide_delivery_tip")
+    assert "delete(\"deliverytip\")" in hide_body
+    assert 'pin = getattr(self, "_delivery_tip_pin", "")' in hide_body and "return" in hide_body, \
+        "调试钉住态会被失焦 / 重绘收掉（自动化截图会时有时无）"
     toggle = method_body("_toggle_delivery_tip")
     assert 'if getattr(self, "_delivery_tip", None) == key:' in toggle
     assert "self._hide_delivery_tip()" in toggle

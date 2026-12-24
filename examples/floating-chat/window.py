@@ -194,6 +194,7 @@ from delivery_receipts import (
     TIP_FALLBACK_EDGE as _DELIVERY_TIP_FALLBACK_EDGE,
     TIP_FALLBACK_FILL as _DELIVERY_TIP_FALLBACK_FILL,
     TIP_FILL as _DELIVERY_TIP_FILL,
+    TIP_GLYPH as _DELIVERY_TIP_GLYPH,
     choose_tip_position as _delivery_choose_tip,
     parse_lines as _parse_delivered_lines,
     reason_text as _delivery_reason_text,
@@ -2249,11 +2250,20 @@ class LiveGlass:
         f9 = self.fonts.get(9)
         stamp_w = f9.measure(e.get("stamp") or "")
         x1 = e["stamp_tx"] - stamp_w - 10
-        # 可点的胶囊（failed / unknown 带原因）多留一格给右侧的 info 圆标（12px）
-        extra = 18 if view["tip"] else 0
+        # 胶囊高度 / info 圆标都按 9pt 字体的实际行高走：96dpi 下 16px 胶囊 + 12px 圆标，
+        # 144dpi 下 22px 胶囊 + 18px 圆标（固定 12px 在高 DPI 下会显得像小杂点）。
+        try:
+            stamp_ls = float(f9.metrics("linespace"))
+        except Exception:
+            stamp_ls = 24.0
+        cap_h = max(16.0, min(24.0, stamp_ls - 2.0))
+        cy = stamp_y + stamp_ls / 2.0
+        y0, y1 = cy - cap_h / 2.0, cy + cap_h / 2.0
+        icon_d = max(12.0, min(18.0, cap_h - 4.0)) if view["tip"] else 0.0
+        icon_margin = 5.0
+        # 胶囊内布局：左点 x0+8..14，文字 x0+20；右侧 icon 占 margin+直径，和文字留 6px
+        extra = (icon_margin + icon_d - 2.0) if view["tip"] else 0.0
         x0 = x1 - (f9.measure(label) + 28 + extra)
-        y0, y1 = stamp_y - 1, stamp_y + 19      # 20px：文字不再紧贴上下边（仍在时间戳行内）
-        cy = (y0 + y1) / 2
         try:
             self.canvas.create_polygon(self._rounded_points(x0, y0, x1, y1, 8, 4),
                                        fill="#0f1612", outline="#243029",
@@ -2263,17 +2273,20 @@ class LiveGlass:
             self.text.draw(x0 + 20, cy, label, anchor="w", fill=col, size=9,
                            tags=("bubbles", "sendstate"))
             if view["tip"]:
-                # 可点提示：12px 圆 + 几何「i」（点 + 竖线）。不再往小圆里塞字体字符，
-                # 高 DPI 下也清楚（2026-12-24 复查说 7px 的字符像杂点）。
-                ix, ir = x1 - 13.0, 6.0
+                # 可点提示：info 圆标随 DPI/行高缩放（144dpi = 18px）。圆内符号按状态区分
+                # 失败 = 圆圈叹号，待核 = 圆圈问号，颜色沿用状态色。
+                ir = icon_d / 2.0
+                ix = x1 - icon_margin - ir
+                ring_w = max(1.0, round(icon_d / 10.0, 1))
+                glyph = _DELIVERY_TIP_GLYPH.get(view["state"], "?")
+                glyph_px = max(9, int(round(icon_d * 0.72)))
                 self.canvas.create_oval(ix - ir, cy - ir, ix + ir, cy + ir,
-                                        outline=col, width=1,
+                                        outline=col, width=ring_w,
                                         tags=("bubbles", "sendstate"))
-                self.canvas.create_oval(ix - 1.1, cy - 3.4, ix + 1.1, cy - 1.2,
-                                        fill=col, outline="",
-                                        tags=("bubbles", "sendstate"))
-                self.canvas.create_line(ix, cy - 0.4, ix, cy + 3.3,
-                                        fill=col, width=1.5,
+                # 圆内用像素字号（负 size），不随 DPI 再放大，始终落在圆环内
+                self.canvas.create_text(ix, cy, text=glyph, fill=col,
+                                        font=self.fonts.spec(-glyph_px, True),
+                                        anchor="center",
                                         tags=("bubbles", "sendstate"))
                 rect = (x0, y0, x1, y1)
                 self._send_rects[key] = rect
@@ -2282,7 +2295,14 @@ class LiveGlass:
             pass
 
     def _hide_delivery_tip(self) -> None:
-        """收掉回执原因提示卡（临时层：只删自己的 tag，不动气泡排版）。"""
+        """收掉回执原因提示卡（临时层：只删自己的 tag，不动气泡排版）。
+
+        `DSH_SEE_PIN_TIP` 调试钉住期间不退场：自动化截图时窗口可能失焦 / 被重绘，
+        否则抓到的图会时有时无（2026-12-24 实测）。
+        """
+        pin = getattr(self, "_delivery_tip_pin", "")
+        if pin and getattr(self, "_delivery_tip", None) == pin:
+            return
         self._delivery_tip = None
         c = getattr(self, "canvas", None)
         if c is not None:

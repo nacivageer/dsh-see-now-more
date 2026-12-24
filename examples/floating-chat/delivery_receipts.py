@@ -43,6 +43,9 @@ _REASON_TEXT = {
     "unknown": "原因未知。",
 }
 
+# 可点胶囊右侧圆标里的符号：失败叹号、待核问号，颜色沿用状态色
+TIP_GLYPH = {STATE_FAILED: "!", STATE_UNKNOWN: "?"}
+
 # 提示卡按状态轻微染色（不给 unknown 用红色系）
 TIP_FILL = {STATE_FAILED: "#211719", STATE_UNKNOWN: "#17212e"}
 TIP_EDGE = {STATE_FAILED: "#5d3438", STATE_UNKNOWN: "#3c4d63"}
