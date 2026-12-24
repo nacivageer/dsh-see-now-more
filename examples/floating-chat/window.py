@@ -190,9 +190,14 @@ from window_math import clamp_into, place_dialog, wheel_scroll
 # 投递回执的纯读取/判定/原因文案（2026-12-24 抽出）：三态 + 旧 {at, ok} 行兼容。
 # 不碰 Tk，能离开整窗验（scripts/check-delivery-receipts.py）。
 from delivery_receipts import (
+    TIP_EDGE as _DELIVERY_TIP_EDGE,
+    TIP_FALLBACK_EDGE as _DELIVERY_TIP_FALLBACK_EDGE,
+    TIP_FALLBACK_FILL as _DELIVERY_TIP_FALLBACK_FILL,
+    TIP_FILL as _DELIVERY_TIP_FILL,
     parse_lines as _parse_delivered_lines,
     reason_text as _delivery_reason_text,
     send_view as _delivery_send_view,
+    wrap_lines as _delivery_wrap_lines,
 )
 from chat_index import aggregate_sessions
 from chat_log import ChatLog
@@ -2239,8 +2244,10 @@ class LiveGlass:
         f9 = self.fonts.get(9)
         stamp_w = f9.measure(e.get("stamp") or "")
         x1 = e["stamp_tx"] - stamp_w - 10
-        x0 = x1 - (f9.measure(label) + 28)
-        y0, y1 = stamp_y + 1, stamp_y + 17
+        # 可点的胶囊（failed / unknown 带原因）多留一格给右侧的小 info 标记
+        extra = 15 if view["tip"] else 0
+        x0 = x1 - (f9.measure(label) + 28 + extra)
+        y0, y1 = stamp_y - 1, stamp_y + 19      # 20px：文字不再紧贴上下边（仍在时间戳行内）
         cy = (y0 + y1) / 2
         try:
             self.canvas.create_polygon(self._rounded_points(x0, y0, x1, y1, 8, 4),
@@ -2251,6 +2258,13 @@ class LiveGlass:
             self.text.draw(x0 + 20, cy, label, anchor="w", fill=col, size=9,
                            tags=("bubbles", "sendstate"))
             if view["tip"]:
+                # 可点提示：小圆 + "i"（不只靠鼠标移上去变手形才知道能点）
+                ix = x1 - 12.0
+                self.canvas.create_oval(ix - 4.5, cy - 4.5, ix + 4.5, cy + 4.5,
+                                        outline=col, width=1,
+                                        tags=("bubbles", "sendstate"))
+                self.text.draw(ix, cy, "i", anchor="center", fill=col, size=7,
+                               tags=("bubbles", "sendstate"))
                 rect = (x0, y0, x1, y1)
                 self._send_rects[key] = rect
                 self._hits.add("sendstate", rect, key)
@@ -2282,7 +2296,8 @@ class LiveGlass:
         self._draw_delivery_tip(key, rect)
 
     def _draw_delivery_tip(self, key, rect) -> None:
-        """在胶囊上方（放不下翻到下方）画两行短提示卡：状态 + 原因。
+        """画提示卡：优先贴在胶囊左侧（带指向胶囊的小三角），左侧放不下才回到
+        胶囊上方 / 下方。两行以内：状态 + 折行后的短原因。
 
         临时 Canvas 层（tag `deliverytip`），不参与气泡排版 / 滚动高度。
         只给 `failed` / `unknown` 且带原因的回执画；其它状态不画。
@@ -2301,14 +2316,15 @@ class LiveGlass:
             self._delivery_tip = None
             return
         try:
-            f_label = self.fonts.get(10)
+            f_label = self.fonts.get(10, True)
             f_reason = self.fonts.get(9)
+            measure_reason = f_reason.measure
         except Exception:
             return
 
         ax0, ay0, ax1, ay1 = rect
         geo_w = int(getattr(self._geo, "width", 0) or 0) or 480
-        pad_x, pad_y = 10.0, 8.0
+        pad_x, pad_y, title_gap = 14.0, 12.0, 5.0
         # 行高必须按实际字体度量取（高 DPI 下 10pt 的行高明显大于 18px，写死会两行叠字）
         try:
             label_h = max(18.0, float(f_label.metrics("linespace")))
@@ -2318,47 +2334,74 @@ class LiveGlass:
             reason_h = max(16.0, float(f_reason.metrics("linespace")))
         except Exception:
             reason_h = 16.0
-        dot_w = 6.0
-        max_reason_w = max(80.0, min(300.0, geo_w - 32.0 - 2 * pad_x))
-        text_line = reason_line
+        dot_w, dot_gap = 7.0, 6.0
+        # 原因优先保留完整语义：最多两行（按实际字宽折行），再长才截断加省略号
+        max_text_w = max(96.0, min(190.0, geo_w - 40.0 - 2 * pad_x))
         try:
-            while len(text_line) > 1 and f_reason.measure(text_line) > max_reason_w:
-                text_line = text_line[:-2] + "…"
+            reason_lines = _delivery_wrap_lines(reason_line, measure_reason, max_text_w, 2) or [reason_line]
         except Exception:
-            pass
+            reason_lines = [reason_line]
         try:
             label_w = float(f_label.measure(view["label"]))
         except Exception:
             label_w = 0.0
         try:
-            reason_w = float(f_reason.measure(text_line))
+            reason_w = max(float(measure_reason(t)) for t in reason_lines)
         except Exception:
             reason_w = 0.0
-        card_w = max(dot_w + 6.0 + label_w, reason_w) + 2 * pad_x
-        card_h = 2 * pad_y + label_h + reason_h
+        card_w = max(dot_w + dot_gap + label_w, reason_w) + 2 * pad_x
+        card_h = 2 * pad_y + label_h + title_gap + len(reason_lines) * reason_h
+        fill = _DELIVERY_TIP_FILL.get(view["state"], _DELIVERY_TIP_FALLBACK_FILL)
+        edge = _DELIVERY_TIP_EDGE.get(view["state"], _DELIVERY_TIP_FALLBACK_EDGE)
         view_top, view_bottom = getattr(self, "_view", (0, 0))
         if not view_bottom:
             view_bottom = int(getattr(self._geo, "height", 0) or 0) or 400
-        x0 = max(8.0, min(float(ax0), float(geo_w) - 8.0 - card_w))
-        y0 = float(ay0) - 6.0 - card_h
-        if y0 < float(view_top) + 4.0:
-            y0 = float(ay1) + 6.0          # 上方放不下 → 翻到胶囊下方
-        y0 = max(float(view_top) + 4.0,
-                 min(y0, float(view_bottom) - 4.0 - card_h))
-        x1, y1 = x0 + card_w, y0 + card_h
+
+        # 1) 首选：贴胶囊左侧（避开上一条 / 本条气泡的正文），带指针连到胶囊
+        side = False
+        gap = 8.0
+        x1 = float(ax0) - gap
+        x0 = x1 - card_w
+        if x0 >= 8.0:
+            side = True
+            cap_cy = (float(ay0) + float(ay1)) / 2.0
+            y0 = cap_cy - card_h / 2.0
+            y0 = max(float(view_top) + 4.0,
+                     min(y0, float(view_bottom) - 4.0 - card_h))
+            y1 = y0 + card_h
+            cy_draw = max(y0 + 8.0, min(cap_cy, y1 - 8.0))
+        else:
+            # 2) 左侧放不下：贴胶囊上方，上方不够翻到下方；水平夹在窗内
+            x0 = max(8.0, min(float(ax0), float(geo_w) - 8.0 - card_w))
+            y0 = float(ay0) - 6.0 - card_h
+            if y0 < float(view_top) + 4.0:
+                y0 = float(ay1) + 6.0
+            y0 = max(float(view_top) + 4.0,
+                     min(y0, float(view_bottom) - 4.0 - card_h))
+            y1 = y0 + card_h
+            x1 = x0 + card_w
+            cy_draw = (y0 + y1) / 2.0
         try:
             c.create_polygon(self._rounded_points(x0, y0, x1, y1, 10, 4),
-                             fill="#16202c", outline="#2a3546", smooth=True,
+                             fill=fill, outline=edge, smooth=True,
                              tags=("deliverytip",))
+            if side:
+                # 指向胶囊的归属三角（底边贴在卡片右边上）
+                c.create_polygon((x1 - 0.5, cy_draw - 6.0, x1 - 0.5, cy_draw + 6.0,
+                                  x1 + 7.0, cy_draw),
+                                 fill=fill, outline=edge,
+                                 tags=("deliverytip",))
             ly = y0 + pad_y + label_h / 2.0
             c.create_oval(x0 + pad_x, ly - 3.0, x0 + pad_x + dot_w, ly + 3.0,
                           fill=view["color"], outline="", tags=("deliverytip",))
-            self.text.draw(x0 + pad_x + dot_w + 6.0, ly, view["label"], anchor="w",
-                           fill=view["color"], size=10, tags=("deliverytip",),
+            self.text.draw(x0 + pad_x + dot_w + dot_gap, ly, view["label"], anchor="w",
+                           fill=view["color"], size=10, bold=True, tags=("deliverytip",),
                            adapt=False, per_char=False)
-            ry = y0 + pad_y + label_h + reason_h / 2.0
-            self.text.draw(x0 + pad_x, ry, text_line, anchor="w", fill="#dfe9f6",
-                           size=9, tags=("deliverytip",), adapt=False, per_char=False)
+            for i, line in enumerate(reason_lines):
+                ry = (y0 + pad_y + label_h + title_gap + reason_h / 2.0
+                      + i * reason_h)
+                self.text.draw(x0 + pad_x, ry, line, anchor="w", fill="#dfe9f6",
+                               size=9, tags=("deliverytip",), adapt=False, per_char=False)
             c.tag_raise("deliverytip")
         except Exception:
             pass

@@ -30,16 +30,50 @@ COLORS = {
 }
 SEND_STALE_SEC = 120.0
 
-# 用户能直接看懂的短原因；其余原因用截断后的原始字符串（不编造）
+# 用户能直接看懂的短原因（2026-12-24 晚按设计复查改短句、加句号）；
+# 其余原因用截断后的原始字符串（不编造）。
 _REASON_TEXT = {
-    "timeout": "没等到宿主确认，消息可能已送达",
-    "flush-failed": "消息已排队，但没确认落盘，可能已送达",
-    "resolve-failed": "找不到要投递的会话",
-    "no-session-id": "找不到要投递的会话",
-    "no-target": "找不到要投递的会话",
-    "no-session-controller": "会话服务没就绪",
-    "unknown": "原因未知",
+    "timeout": "暂未收到确认，消息可能已送达。",
+    "flush-failed": "消息已排队，保存结果尚未确认。",
+    "resolve-failed": "找不到关联的会话，请检查会话绑定。",
+    "no-session-id": "找不到关联的会话，请检查会话绑定。",
+    "no-target": "找不到关联的会话，请检查会话绑定。",
+    "no-session-controller": "会话服务尚未就绪。",
+    "unknown": "原因未知。",
 }
+
+# 提示卡按状态轻微染色（不给 unknown 用红色系）
+TIP_FILL = {STATE_FAILED: "#211719", STATE_UNKNOWN: "#17212e"}
+TIP_EDGE = {STATE_FAILED: "#5d3438", STATE_UNKNOWN: "#3c4d63"}
+TIP_FALLBACK_FILL = "#16202c"
+TIP_FALLBACK_EDGE = "#2a3546"
+
+
+def wrap_lines(text, measure, max_width, max_lines=2):
+    """按实际字体宽度折行：最多 max_lines 行，超出在末行截断加「…」。"""
+    rest = " ".join(str(text or "").split())
+    if not rest:
+        return []
+    lines = []
+    while rest and len(lines) < max_lines:
+        if len(lines) == max_lines - 1:
+            if measure(rest) <= max_width:
+                lines.append(rest)
+            else:
+                cut = rest
+                while len(cut) > 1 and measure(cut + "…") > max_width:
+                    cut = cut[:-1]
+                lines.append(cut.rstrip() + "…")
+            rest = ""
+            break
+        n = 0
+        while n < len(rest) and measure(rest[:n + 1]) <= max_width:
+            n += 1
+        if n <= 0:
+            n = 1
+        lines.append(rest[:n])
+        rest = rest[n:]
+    return lines
 
 
 def clip_reason(reason, limit=48):

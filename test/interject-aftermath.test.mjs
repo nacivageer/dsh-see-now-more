@@ -30,6 +30,12 @@ test('flush 失败：unknown —— followup 已经排进宿主收件箱，同�
   assert.equal(interjectAftermath({ ok: false, reason: 'flush-failed' }), 'unknown');
 });
 
+test('queued：followup/steer 已开始调用后才抛的原始错误，也必须算 unknown（不重投）', () => {
+  assert.equal(interjectAftermath({ ok: false, reason: 'wakeDriver boom', queued: true }), 'unknown');
+  assert.equal(interjectAftermath({ ok: false, reason: null, queued: true }), 'unknown');
+  assert.equal(interjectAftermath({ ok: false, reason: 'no-target', queued: false }), 'requeue');
+});
+
 test('确定没投出去：requeue', () => {
   for (const reason of ['no-target', 'no-session-controller', 'no-session-id', 'resolve-failed', 'boom']) {
     assert.equal(interjectAftermath({ ok: false, reason }), 'requeue', `reason=${reason}`);

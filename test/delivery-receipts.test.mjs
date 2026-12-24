@@ -221,6 +221,7 @@ test('loop.js 插话：按 after 三态落盘；迟到成功 / 确定失败 / �
   assert.ok(lateEnd > lateStart, '找不到 onLate 的结尾');
   const lateBlock = block.slice(lateStart, lateEnd);
   assert.ok(/deliveryOutcome\(\{\s*ok:\s*Boolean\(late\?\.ok\)/.test(lateBlock), '迟到回调没走 deliveryOutcome');
+  assert.ok(lateBlock.includes('queued: Boolean(late?.queued)'), '迟到回调丢了 queued（入队后抛错会被误当失败）');
   assert.ok(/if\s*\(outcome\.state === 'unknown'\)/.test(lateBlock), '迟到仍未知没有单独分支');
   assert.ok(/markDelivered\(said\.at,\s*'unknown',\s*outcome\.reason\)/.test(lateBlock),
     '迟到仍未知没写 unknown');
@@ -229,7 +230,20 @@ test('loop.js 插话：按 after 三态落盘；迟到成功 / 确定失败 / �
   assert.ok(/if\s*\(outcome\.state === 'delivered'\)/.test(lateBlock), '迟到成功分支缺失');
   assert.ok(lateBlock.includes('markRelaySeen(said.at)'), '迟到成功没标 relay-seen');
   assert.ok(lateBlock.includes('queue.unshift(said)'), '迟到确定失败没回队');
-  // 当拍：delivered 只标 seen；unknown 不重投不标 seen；失败才回队
+  // 当拍：delivered 只标 seen；unknown 不重投不标 seen；失败才回队。
+  // 2026-12-24 晚补：queued 必须从 wake() 一路带到 interjectAftermath / deliveryOutcome，
+  // 否则「followup/steer 后抛错」会被 after 判成 requeue 并重投。
+  assert.ok(block.includes('interjectAftermath({ ok, reason: lastWakeReason, queued: lastWakeQueued })'),
+    '当拍 interjectAftermath 丢了 queued');
+  assert.ok(block.includes('deliveryOutcome({ ok: Boolean(ok), reason: lastWakeReason, queued: lastWakeQueued })'),
+    '当拍 deliveryOutcome 丢了 queued');
+  const wakeStart = src.indexOf('async function wake(text,');
+  const wakeEnd = src.indexOf('const ticker = startTicker(', wakeStart);
+  assert.ok(wakeStart >= 0 && wakeEnd > wakeStart, '找不到 wake()');
+  const wakeBlock = src.slice(wakeStart, wakeEnd);
+  assert.ok(wakeBlock.includes('lastWakeQueued = Boolean(r?.queued);'), 'wake() 没把 r.queued 存下来');
+  assert.ok(wakeBlock.includes('(lastWakeQueued || r?.reason === \'flush-failed\') ? \'unknown\' : \'failed\''),
+    'wake() 的 lastWakeOutcome 没认 queued');
   assert.ok(block.includes("if (after === 'delivered')"), '缺 delivered 分支');
   assert.ok(block.includes("else if (after === 'unknown')"), '缺 unknown 分支');
   assert.ok(block.includes('queue.unshift(said)'), '确定失败没放回队首');

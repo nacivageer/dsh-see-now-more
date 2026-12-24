@@ -98,9 +98,11 @@ const TICK_MS = 2000;
  * 两种情况返回 `unknown`：**不重投、也不标 relay-seen**。不标的原因是让插件重载时
  * 那段按 `at` 去重的补投把它捞回来 —— 那是另一条路，不会和这条撞。
  */
-export function interjectAftermath({ ok = false, reason = null } = {}) {
+export function interjectAftermath({ ok = false, reason = null, queued = false } = {}) {
   if (ok) return 'delivered';
-  if (reason === 'timeout' || reason === 'flush-failed') return 'unknown';
+  // `queued` 也是「可能已入队」：`wakeSession` 在 followup/steer 已经开始调用后才抛的异常
+  // 会带 `queued:true`（reason 是原始错误文本，不一定是 flush-failed）→ 同样不能重投。
+  if (queued || reason === 'timeout' || reason === 'flush-failed') return 'unknown';
   return 'requeue';
 }
 
@@ -531,6 +533,8 @@ export function startLoop({
    */
   let lastWakeOutcome = null;
   let lastWakeReason = null;
+  /** 最近一次 `wakeWithRetry` 的返回是否带 `queued`（可能已入队）。插话判定不能丢它。 */
+  let lastWakeQueued = false;
   /**
    * 「没人在看」的收工线（判据见 `shouldGoIdle`）。
    *
@@ -894,6 +898,7 @@ export function startLoop({
       log('没有可投递的会话（窗口没绑定），这一拍不叫');
       lastWakeOutcome = 'failed';
       lastWakeReason = 'no-target';
+      lastWakeQueued = false;
       return false;
     }
     // `steer` 只是"允许插话"；真的插不插话看目标会话有没有在跑回合 ——
@@ -941,6 +946,7 @@ export function startLoop({
       // 决定"重投"，都得先看到它是 unknown（见 interjectAftermath）。
       lastWakeOutcome = 'unknown';
       lastWakeReason = 'timeout';
+      lastWakeQueued = false;
       return false;
     }
     const r = settled.r;
@@ -948,11 +954,13 @@ export function startLoop({
     if (r?.ok) {
       lastWakeOutcome = 'ok';
       lastWakeReason = null;
+      lastWakeQueued = false;
       wakeCount += 1;
       consecutiveFails = 0;
       return true;
     }
-    lastWakeOutcome = r?.reason === 'flush-failed' ? 'unknown' : 'failed';
+    lastWakeQueued = Boolean(r?.queued);
+    lastWakeOutcome = (lastWakeQueued || r?.reason === 'flush-failed') ? 'unknown' : 'failed';
     lastWakeReason = r?.reason ?? null;
     wakeFailures += 1;
     consecutiveFails += 1;
@@ -1140,7 +1148,9 @@ export function startLoop({
           onLate: (late) => {
             // 迟到回执也走三态：成功才 delivered；确定失败才 failed + 回队；
             // 仍未知（flush-failed / queued / timeout）保持 unknown，不落成 failed。
-            const outcome = deliveryOutcome({ ok: Boolean(late?.ok), reason: late?.reason ?? null });
+            const outcome = deliveryOutcome({
+              ok: Boolean(late?.ok), reason: late?.reason ?? null, queued: Boolean(late?.queued),
+            });
             if (outcome.state === 'unknown') {
               markDelivered(said.at, 'unknown', outcome.reason);
               appendLiftDebug(`插话迟到回执仍未知（${late?.reason ?? 'unknown'}）：at=${said.at}，不重投`);
@@ -1161,8 +1171,8 @@ export function startLoop({
          * 三种收法见 `interjectAftermath()`；这里只管执行。
          * 回执按 `deliveryOutcome` 落三态（2026-12-24）：未知不再写成 `ok:false`。
          */
-        const after = interjectAftermath({ ok, reason: lastWakeReason });
-        const outcome = deliveryOutcome({ ok: Boolean(ok), reason: lastWakeReason });
+        const after = interjectAftermath({ ok, reason: lastWakeReason, queued: lastWakeQueued });
+        const outcome = deliveryOutcome({ ok: Boolean(ok), reason: lastWakeReason, queued: lastWakeQueued });
         markDelivered(said.at, outcome.state, outcome.reason);
         if (after === 'delivered') {
           // 交给了会话就记一笔：插件重载时 relay 的启动补投不许再把这一条投一遍
