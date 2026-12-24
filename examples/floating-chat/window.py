@@ -2249,8 +2249,8 @@ class LiveGlass:
         f9 = self.fonts.get(9)
         stamp_w = f9.measure(e.get("stamp") or "")
         x1 = e["stamp_tx"] - stamp_w - 10
-        # 可点的胶囊（failed / unknown 带原因）多留一格给右侧的小 info 标记
-        extra = 15 if view["tip"] else 0
+        # 可点的胶囊（failed / unknown 带原因）多留一格给右侧的 info 圆标（12px）
+        extra = 18 if view["tip"] else 0
         x0 = x1 - (f9.measure(label) + 28 + extra)
         y0, y1 = stamp_y - 1, stamp_y + 19      # 20px：文字不再紧贴上下边（仍在时间戳行内）
         cy = (y0 + y1) / 2
@@ -2263,13 +2263,18 @@ class LiveGlass:
             self.text.draw(x0 + 20, cy, label, anchor="w", fill=col, size=9,
                            tags=("bubbles", "sendstate"))
             if view["tip"]:
-                # 可点提示：小圆 + "i"（不只靠鼠标移上去变手形才知道能点）
-                ix = x1 - 12.0
-                self.canvas.create_oval(ix - 4.5, cy - 4.5, ix + 4.5, cy + 4.5,
+                # 可点提示：12px 圆 + 几何「i」（点 + 竖线）。不再往小圆里塞字体字符，
+                # 高 DPI 下也清楚（2026-12-24 复查说 7px 的字符像杂点）。
+                ix, ir = x1 - 13.0, 6.0
+                self.canvas.create_oval(ix - ir, cy - ir, ix + ir, cy + ir,
                                         outline=col, width=1,
                                         tags=("bubbles", "sendstate"))
-                self.text.draw(ix, cy, "i", anchor="center", fill=col, size=7,
-                               tags=("bubbles", "sendstate"))
+                self.canvas.create_oval(ix - 1.1, cy - 3.4, ix + 1.1, cy - 1.2,
+                                        fill=col, outline="",
+                                        tags=("bubbles", "sendstate"))
+                self.canvas.create_line(ix, cy - 0.4, ix, cy + 3.3,
+                                        fill=col, width=1.5,
+                                        tags=("bubbles", "sendstate"))
                 rect = (x0, y0, x1, y1)
                 self._send_rects[key] = rect
                 self._hits.add("sendstate", rect, key)

@@ -127,9 +127,9 @@ def test_send_view_labels_colours_and_stale():
 
 def test_reason_text():
     assert dr.reason_text("timeout") == "暂未收到确认，\n消息可能已送达。"
-    assert dr.reason_text("flush-failed") == "消息已排队，\n保存结果尚未确认。"
-    assert dr.reason_text("resolve-failed") == "找不到关联的会话，\n请检查会话绑定。"
-    assert dr.reason_text("no-session-id") == "找不到关联的会话，\n请检查会话绑定。"
+    assert dr.reason_text("flush-failed") == "消息已排队，\n保存结果未确认。"
+    assert dr.reason_text("resolve-failed") == "找不到关联的会话\n请检查会话绑定。"
+    assert dr.reason_text("no-session-id") == "找不到关联的会话\n请检查会话绑定。"
     assert dr.reason_text("no-session-controller") == "会话服务尚未就绪。"
     assert dr.reason_text("unknown") == "原因未知。"
     assert dr.reason_text("foo-bar") == "foo-bar"
@@ -222,9 +222,11 @@ def test_draw_send_state_and_hits():
     assert 'view["tip"]' in draw and '"sendstate"' in draw, "没给可点胶囊登记命中区"
     assert 'self._send_rects[key] = rect' in draw
     assert "self._hits.add(\"sendstate\", rect, key)" in draw
-    assert 'extra = 15 if view["tip"] else 0' in draw, "可点胶囊没给 info 标记留位"
-    assert "create_oval(ix - 4.5" in draw and 'self.text.draw(ix, cy, "i"' in draw, \
-        "可点胶囊缺小型 info 标记"
+    assert 'extra = 18 if view["tip"] else 0' in draw, "可点胶囊没给 12px info 圆标留位"
+    assert "ix, ir = x1 - 13.0, 6.0" in draw, "info 圆标不是 12px（半径 6）"
+    assert "create_oval(ix - ir, cy - ir, ix + ir, cy + ir" in draw, "info 圆标缺圆环"
+    assert "create_line(ix, cy - 0.4, ix, cy + 3.3" in draw, "info 圆标缺几何「i」竖线"
+    assert 'self.text.draw(ix, cy, "i"' not in draw, "还在小圆里塞字体字符"
     assert "stamp_y - 1, stamp_y + 19" in draw, "胶囊高度还是偏紧的 16px"
     paint = method_body("_paint_bubbles")
     assert 'self._hits.set_list("sendstate", [])' in paint, "每帧没重置 sendstate 命中区"
@@ -430,7 +432,7 @@ def test_fakewin_toggle_draw():
     assert line_kw["tags"] == ("deliverytip",)
     assert max(line_args[:2]) > min(card_pts[0::2]) and line_args[2] == 360.0 - 2.0
     assert [t[2] for t in w4.text.drawn] == [
-        "发送失败", "找不到关联的会话，", "请检查会话绑定。",
+        "发送失败", "找不到关联的会话", "请检查会话绑定。",
     ], [t[2] for t in w4.text.drawn]
     assert w4.canvas.ovals[0][1]["fill"] == "#e05a5a"
 

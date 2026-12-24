@@ -35,10 +35,10 @@ SEND_STALE_SEC = 120.0
 # 其余原因用截断后的原始字符串（不编造）。
 _REASON_TEXT = {
     "timeout": "暂未收到确认，\n消息可能已送达。",
-    "flush-failed": "消息已排队，\n保存结果尚未确认。",
-    "resolve-failed": "找不到关联的会话，\n请检查会话绑定。",
-    "no-session-id": "找不到关联的会话，\n请检查会话绑定。",
-    "no-target": "找不到关联的会话，\n请检查会话绑定。",
+    "flush-failed": "消息已排队，\n保存结果未确认。",
+    "resolve-failed": "找不到关联的会话\n请检查会话绑定。",
+    "no-session-id": "找不到关联的会话\n请检查会话绑定。",
+    "no-target": "找不到关联的会话\n请检查会话绑定。",
     "no-session-controller": "会话服务尚未就绪。",
     "unknown": "原因未知。",
 }
