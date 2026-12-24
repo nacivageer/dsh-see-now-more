@@ -2273,7 +2273,7 @@ class LiveGlass:
             self.text.draw(x0 + 20, cy, label, anchor="w", fill=col, size=9,
                            tags=("bubbles", "sendstate"))
             if view["tip"]:
-                # 可点提示：info 圆标随 DPI/行高缩放（144dpi = 18px）。圆内符号按状态区分
+                # 可点提示：info 圆标随 DPI/行高缩放（144dpi = 18px）。圆内符号按状态区分：
                 # 失败 = 圆圈叹号，待核 = 圆圈问号，颜色沿用状态色。
                 ir = icon_d / 2.0
                 ix = x1 - icon_margin - ir
