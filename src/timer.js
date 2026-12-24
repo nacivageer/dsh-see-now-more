@@ -201,6 +201,10 @@ export async function wakeSession(ctx, { sessionId, text, steer = false, sourceK
   if (!sc?.resolveAgent) return { ok: false, reason: 'no-session-controller' };
   if (!sessionId) return { ok: false, reason: 'no-session-id' };
 
+  // followup / steer 一旦开始调用，就可能已经入队（比如 wakeDriver 在 splice 之后抛错）。
+  // 这之后才发生的异常不能当「确定没投出去」——外层 catch-all 按此标 `queued:true`，
+  // 让回执落 unknown（待核），宁可等对账也不重投双发。
+  let enqueueStarted = false;
   try {
     const resolved = await sc.resolveAgent(sessionId);
     if (!resolved || resolved.error || !resolved.agent) {
@@ -216,9 +220,11 @@ export async function wakeSession(ctx, { sessionId, text, steer = false, sourceK
     if (sourceKind === 'user') markRelayInjectedId(msg.id);
     let via = 'followup';
     if (steer && typeof agent.steer === 'function') {
+      enqueueStarted = true;
       agent.steer(msg);
       via = 'steer';
     } else {
+      enqueueStarted = true;
       agent.followup(msg);
     }
     let flushed = null;
@@ -241,7 +247,9 @@ export async function wakeSession(ctx, { sessionId, text, steer = false, sourceK
     }
     return { ok: true, via, flushed, messageId: msg.id };
   } catch (e) {
-    return { ok: false, reason: String(e?.message ?? e).slice(0, 160) };
+    const reason = String(e?.message ?? e).slice(0, 160);
+    // 已开始调用 followup/steer 之后才抛：拿不准是否已入队 → 保守记 unknown（queued）
+    return enqueueStarted ? { ok: false, reason, queued: true } : { ok: false, reason };
   }
 }
 

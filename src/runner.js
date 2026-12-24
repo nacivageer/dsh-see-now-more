@@ -2072,7 +2072,7 @@ export function createRunner({
            * 于是用户明明已经看到回复了，气泡还挂着「发送中」。
            */
           for (const at of said.ats) {
-            markDelivered(at, true);
+            markDelivered(at, 'delivered');
             // **同时记进 relay 的去重表**：这条话已经随工具结果进会话了，插件重载时
             // `replayUnanswered()` 不许再把它当"没人回"补投一遍（2026-11-08 实报重复投递）。
             markRelaySeen(at);

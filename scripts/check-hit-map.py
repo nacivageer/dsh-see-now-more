@@ -80,11 +80,12 @@ def main():
     for kind in ("title_close", "title_tri", "jump", "history", "collapse", "setbtn"):
         assert 'self._hits.hit("%s"' % kind in press, "`_press` 少了 hit(%s)" % kind
 
-    assert press.count("self._hits.pick(") == 3, (
-        "`_press` 里 pick 应有 3 处（btn / img / notif_img），实得 %d"
+    assert press.count("self._hits.pick(") == 4, (
+        "`_press` 里 pick 应有 4 处（sendstate / btn / img / notif_img），实得 %d"
         % press.count("self._hits.pick("))
+    assert 'self._hits.pick("sendstate"' in press, "`_press` 少了 pick(sendstate)（投递提示卡入口）"
 
-    for lst in ("btn", "img", "bubble"):
+    for lst in ("btn", "img", "bubble", "sendstate"):
         assert 'self._hits.set_list("%s"' % lst in method_body("_paint_bubbles"), (
             "`_paint_bubbles` 没有 set_list(%s) —— 每帧重建的列表必须整批重置" % lst)
     menu = method_body("_img_menu_open")
@@ -97,7 +98,7 @@ def main():
         "`_input_press` 里引用 chip 没走 pick(quote_close) / pick(quote)（内联后可有多枚）")
 
     toggle = method_body("_toggle_collapse_tk")
-    assert 'self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img"))' in toggle, (
+    assert 'self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img", "sendstate"))' in toggle, (
         "`_toggle_collapse_tk` 收起时没有用 clear 一次收掉那几样")
 
     bar = method_body("_draw_history_bar")

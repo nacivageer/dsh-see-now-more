@@ -32,8 +32,8 @@
 import { startTicker, wakeWithRetry, raceWake, deliveryMode } from './timer.js';import { windowAlive, windowPidAlive, takeWindowBye } from './window.js';
 import { transcriptPath, transcriptRelPath } from './transcript.js';
 
-import { appendSpoken, chatWatcherShared, chatWaiterCount, dshHome, isFloatUserEntry, lastSaidNote,
-         markDelivered, markRelaySeen } from './chat.js';
+import { appendSpoken, chatWatcherShared, chatWaiterCount, deliveryOutcome, dshHome, isFloatUserEntry,
+         lastSaidNote, markDelivered, markRelaySeen } from './chat.js';
 import { noteInterjected } from './interject.js';
 import { onSpeech, speechSubscribers } from './speech.js';
 import { estimateSpeechMs, nextProactiveAt } from './pacing.js';
@@ -930,7 +930,7 @@ export function startLoop({
     });
     /**
      * 超时只是"这一拍不等了"，底层还在跑。迟到的那份结果**照样接**（`raceWake` 的 onLate），
-     * 否则投递成功也没人记 —— 窗口永远停在"发送失败"，`relay-seen` 也不会写。
+     * 否则投递成功也没人记 —— 窗口停在「结果待核」，`relay-seen` 也不会写。
      */
     const settled = await raceWake(pending, timeout, (late) => {
       try { onLate?.(late?.r ?? { ok: false, reason: 'wake-rejected' }); } catch { /* 迟到回执尽力而为 */ }
@@ -1135,17 +1135,19 @@ export function startLoop({
            * 超时之后才可能来的那份结果（`raceWake` 的迟到回调，最多一次）。
            * 超时那一刻我们只是"不知道"，所以这里要按最终结果补账：
            * 成功 → 回执改成已送达 + 标 relay-seen；确定失败 → 放回队首；
-           * flush-failed 仍是未知 → 不动（留着让重载时按 `at` 补投）。
+           * 仍未知（flush-failed 等）→ 仍写 unknown（只更新原因），不重投、不标 seen。
            */
           onLate: (late) => {
-            const lateOk = Boolean(late?.ok);
-            const outcome = interjectAftermath({ ok: lateOk, reason: late?.reason ?? null });
-            if (outcome === 'unknown') {
+            // 迟到回执也走三态：成功才 delivered；确定失败才 failed + 回队；
+            // 仍未知（flush-failed / queued / timeout）保持 unknown，不落成 failed。
+            const outcome = deliveryOutcome({ ok: Boolean(late?.ok), reason: late?.reason ?? null });
+            if (outcome.state === 'unknown') {
+              markDelivered(said.at, 'unknown', outcome.reason);
               appendLiftDebug(`插话迟到回执仍未知（${late?.reason ?? 'unknown'}）：at=${said.at}，不重投`);
               return;
             }
-            markDelivered(said.at, lateOk);
-            if (lateOk) {
+            markDelivered(said.at, outcome.state, outcome.reason);
+            if (outcome.state === 'delivered') {
               markRelaySeen(said.at);
               appendLiftDebug(`插话迟到送达：at=${said.at}`);
             } else {
@@ -1157,9 +1159,11 @@ export function startLoop({
         /**
          * 失败之后**不能默认"没投出去"**：超时的时候底层可能已经在送了。
          * 三种收法见 `interjectAftermath()`；这里只管执行。
+         * 回执按 `deliveryOutcome` 落三态（2026-12-24）：未知不再写成 `ok:false`。
          */
         const after = interjectAftermath({ ok, reason: lastWakeReason });
-        markDelivered(said.at, ok);     // 窗口据此把「发送中」换成「已送达 / 发送失败」
+        const outcome = deliveryOutcome({ ok: Boolean(ok), reason: lastWakeReason });
+        markDelivered(said.at, outcome.state, outcome.reason);
         if (after === 'delivered') {
           // 交给了会话就记一笔：插件重载时 relay 的启动补投不许再把这一条投一遍
           markRelaySeen(said.at);
@@ -1167,7 +1171,7 @@ export function startLoop({
           /**
            * 超时 / flush-failed：底层可能已经送出去了。**不重投**（会双投），
            * 也不标 relay-seen —— 插件重载时那一路补投按 `at` 去重，能把它捞回来。
-           * 这一轮里窗口显示"发送失败"是对的：此刻确实不知道投没投成。
+           * 回执写 `unknown`（窗口显示「结果待核」），原因带出去。
            */
           appendLiftDebug(`插话投递未知（${lastWakeReason}）：at=${said.at}，不重投`);
         } else {

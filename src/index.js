@@ -13,7 +13,7 @@ import { seeNowToolSpec, TOOL_TIMEOUT_MS, DEFAULT_BLOCK_SEC, TOOL_NAME, ACTION_V
 import { registerSeeNowSkill } from './see-now-skill.js';
 import { interjectNote, relayInstruction, relaySendText, splitImageMarkdown, noteInterjected, replyReminder, clearInterjected } from './interject.js';
 import { appendSpoken, appendChat, appendNotice, lastSaidNote, lastSaidText, chatDir, chatWatcherShared,
-         chatWaiterCount, isFloatUserEntry, markDelivered, pendingStartupEntries, relaySeenHas, markRelaySeen } from './chat.js';
+         chatWaiterCount, deliveryOutcome, isFloatUserEntry, markDelivered, pendingStartupEntries, relaySeenHas, markRelaySeen } from './chat.js';
 import { createTitleSync } from './titles.js';
 import { createSessionMirror, pushAssistantText } from './mirror.js';
 import { ensureConfiguredVoice, detachAdapters, attachedAdapters,
@@ -1925,7 +1925,10 @@ async function registerAll(ctx) {
     });
     if (!r?.ok) {
       relayLog(`FAILED(${source}) -> ${sid}: ${r?.reason ?? 'unknown'} | ${clean.slice(0, 80)}`);
-      markDelivered(key, false);      // 窗口把「发送中」换成「发送失败」
+      // 三态（2026-12-24）：flush-failed / queued / timeout 是「结果待核」不是失败；
+      // 其余才是确定没投出去。两条路都不标 relay-seen（unknown 留给重载按 at 补投对账）。
+      const outcome = deliveryOutcome(r);
+      markDelivered(key, outcome.state, outcome.reason);
       return false;
     }
     /**
@@ -1943,7 +1946,7 @@ async function registerAll(ctx) {
     }) : { ok: true, skipped: 'idle' };
     if (!r2?.ok && steer) relayLog(`warn(${source}): 说明那条没投进去：${r2?.reason ?? 'unknown'}`);
     markRelaySeen(key);               // 重启补投不许再投同一句
-    markDelivered(key, true);         // 窗口把「发送中」换成「已送达」
+    markDelivered(key, 'delivered');  // 窗口把「发送中」换成「已送达」
     // via 写进日志：下次"投了却没反应"时，第一眼就能看出走的是插话还是排队
     relayLog(`ok(${source},${r?.via ?? mode}) -> ${sid}: ${clean.slice(0, 80)}`);
     return true;

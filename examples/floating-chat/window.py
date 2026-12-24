@@ -187,6 +187,13 @@ from input_model import (
 # chat.jsonl 的增量读。都不碰 Tk，能离开窗口验（check-window-math.py / check-chat-index.py /
 # check-history-scroll.py）。
 from window_math import clamp_into, place_dialog, wheel_scroll
+# 投递回执的纯读取/判定/原因文案（2026-12-24 抽出）：三态 + 旧 {at, ok} 行兼容。
+# 不碰 Tk，能离开整窗验（scripts/check-delivery-receipts.py）。
+from delivery_receipts import (
+    parse_lines as _parse_delivered_lines,
+    reason_text as _delivery_reason_text,
+    send_view as _delivery_send_view,
+)
 from chat_index import aggregate_sessions
 from chat_log import ChatLog
 try:  # 单文件拷走 window.py 时也别让整个窗起不来：读不到就退回旧的预填判据
@@ -1288,9 +1295,15 @@ class LiveGlass:
         # 回合状态（2026-11-06 用户要求 ①）：{sid: {...}}，文件变了才重读
         self._turn_states = {}
         self._turn_key = None
-        # 投递回执（用户要求 ③）：{at: True/False}，文件变了才重读
+        # 投递回执（用户要求 ③；2026-12-24 三态）：{at: (state, reason)}，文件变了才重读
         self._delivered = {}
         self._delivered_key = None
+        # 投递原因提示卡（2026-12-24）：当前打开的胶囊 key + 本帧可点胶囊矩形。
+        # 临时绘制层，不参与气泡排版；`_delivery_tip_pin` 是受控截图用的调试钉住
+        # （同 DSH_SEE_EXPAND_AT：把指定 at 的卡打开，方便抓图）。
+        self._delivery_tip = None
+        self._send_rects = {}
+        self._delivery_tip_pin = str(os.environ.get("DSH_SEE_PIN_TIP") or "")
         # 「回到最新」按钮（用户要求 ②）：不在底部且来了新消息时才亮
         self._new_below = False
         # 感官状态行（用户要求）：focus.json 的读取缓存
@@ -2171,7 +2184,11 @@ class LiveGlass:
                                outline=color, width=w, tags=tags)
 
     def _load_delivered(self) -> bool:
-        """重读 `delivered.jsonl`：`{at: True/False}`（True=已送达，False=发送失败）。"""
+        """重读 `delivered.jsonl`：`state` + `reason`（旧 `{at, ok}` 行兼容）。
+
+        缓存仍按 (mtime_ns, size)。`self._delivered[key] = (state, reason)`；
+        坏行跳过、同 `at` 后写覆盖先写（按文件顺序）。
+        """
         try:
             st = DELIVERED_FILE.stat()
             key = (st.st_mtime_ns, st.st_size)
@@ -2180,19 +2197,9 @@ class LiveGlass:
         if key == self._delivered_key:
             return False
         self._delivered_key = key
-        out = {}
         try:
-            for line in DELIVERED_FILE.read_text(encoding="utf-8").splitlines()[-4000:]:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    continue
-                at = rec.get("at")
-                if at:
-                    out[str(int(at))] = bool(rec.get("ok", True))
+            lines = DELIVERED_FILE.read_text(encoding="utf-8").splitlines()[-4000:]
+            out = _parse_delivered_lines(lines)
         except Exception:
             out = {}
         self._delivered = out
@@ -2203,32 +2210,32 @@ class LiveGlass:
     # 回执是**事后**才写的（循环 / relay / 阻塞等待三个消费者各写一条）。只要有一条
     # 漏写，那颗胶囊就永远是橙的 —— 用户明明已经看到回复了，气泡还挂着「发送中」，
     # 显示的是假信息（2026-11-08 实报「图2」；根因是阻塞等待那条路没写回执，已修）。
-    # 这里加一条兜底：超过两分钟还没回执，说的就不是"正在发"，而是"我不知道"。
+    # 这里加一条兜底：超过两分钟还没回执，说的就不是"正在发"，而是「结果待核」。
     SEND_STALE_SEC = 120.0
 
+    def _send_view(self, at) -> dict:
+        """回执视图（state / label / color / reason / tip）：三态 + 发送中/超时回退。"""
+        return _delivery_send_view(self._delivered.get(str(at or "")), at, time.time(),
+                                   self.SEND_STALE_SEC)
+
     def _send_state(self, at) -> tuple[str, str]:
-        """(文字, 颜色)：橙=还没确认收到、绿=已送达、红=投递失败、灰=太久没回执。"""
-        key = str(at or "")
-        if key in self._delivered:
-            return ("已送达", "#3ddc84") if self._delivered[key] else ("发送失败", "#e05a5a")
-        try:
-            age = time.time() - float(at) / 1000.0
-        except (TypeError, ValueError):
-            age = 0.0
-        if age > self.SEND_STALE_SEC:
-            return ("未确认", "#8e9db2")
-        return ("发送中", "#f0a020")
+        """(文字, 颜色)：橙=发送中、绿=已送达、红=发送失败、灰蓝=结果待核。"""
+        view = self._send_view(at)
+        return view["label"], view["color"]
 
     def _draw_send_state(self, e, stamp_y) -> None:
         """③ 用户气泡时间戳左边那枚小胶囊（深底圆角 + 彩点 + 彩字）。
 
         不参与排版：它画在时间戳那一行里，高度/宽度都不改条目尺寸，
         所以回执变化时只要 `_redraw_bubbles()` 就够，不用重排。
+        仅 `failed` / `unknown` 且带 `reason` 时整枚胶囊可点（弹提示卡）。
         """
-        # 主窗镜像来的用户消息不是从本窗发的：没有「发送中 / 未确认」这回事
+        # 主窗镜像来的用户消息不是从本窗发的：没有投递状态这回事
         if str((e.get("msg") or {}).get("origin") or "") == "dsh":
             return
-        label, col = self._send_state(e.get("key"))
+        key = str(e.get("key") or "")
+        view = self._send_view(e.get("key"))
+        label, col = view["label"], view["color"]
         f9 = self.fonts.get(9)
         stamp_w = f9.measure(e.get("stamp") or "")
         x1 = e["stamp_tx"] - stamp_w - 10
@@ -2243,6 +2250,116 @@ class LiveGlass:
                                     outline="", tags=("bubbles", "sendstate"))
             self.text.draw(x0 + 20, cy, label, anchor="w", fill=col, size=9,
                            tags=("bubbles", "sendstate"))
+            if view["tip"]:
+                rect = (x0, y0, x1, y1)
+                self._send_rects[key] = rect
+                self._hits.add("sendstate", rect, key)
+        except Exception:
+            pass
+
+    def _hide_delivery_tip(self) -> None:
+        """收掉回执原因提示卡（临时层：只删自己的 tag，不动气泡排版）。"""
+        self._delivery_tip = None
+        c = getattr(self, "canvas", None)
+        if c is not None:
+            try:
+                c.delete("deliverytip")
+            except Exception:
+                pass
+
+    def _toggle_delivery_tip(self, key) -> None:
+        """点投递胶囊：同一枚再点关闭，点另一枚切换。"""
+        key = str(key or "")
+        if not key:
+            return
+        if getattr(self, "_delivery_tip", None) == key:
+            self._hide_delivery_tip()
+            return
+        rect = (getattr(self, "_send_rects", None) or {}).get(key)
+        if not rect:
+            return
+        self._delivery_tip = key
+        self._draw_delivery_tip(key, rect)
+
+    def _draw_delivery_tip(self, key, rect) -> None:
+        """在胶囊上方（放不下翻到下方）画两行短提示卡：状态 + 原因。
+
+        临时 Canvas 层（tag `deliverytip`），不参与气泡排版 / 滚动高度。
+        只给 `failed` / `unknown` 且带原因的回执画；其它状态不画。
+        """
+        c = self.canvas
+        try:
+            c.delete("deliverytip")
+        except Exception:
+            return
+        view = self._send_view(key)
+        if not view["tip"]:
+            self._delivery_tip = None
+            return
+        reason_line = _delivery_reason_text(view["reason"])
+        if not reason_line:
+            self._delivery_tip = None
+            return
+        try:
+            f_label = self.fonts.get(10)
+            f_reason = self.fonts.get(9)
+        except Exception:
+            return
+
+        ax0, ay0, ax1, ay1 = rect
+        geo_w = int(getattr(self._geo, "width", 0) or 0) or 480
+        pad_x, pad_y = 10.0, 8.0
+        # 行高必须按实际字体度量取（高 DPI 下 10pt 的行高明显大于 18px，写死会两行叠字）
+        try:
+            label_h = max(18.0, float(f_label.metrics("linespace")))
+        except Exception:
+            label_h = 18.0
+        try:
+            reason_h = max(16.0, float(f_reason.metrics("linespace")))
+        except Exception:
+            reason_h = 16.0
+        dot_w = 6.0
+        max_reason_w = max(80.0, min(300.0, geo_w - 32.0 - 2 * pad_x))
+        text_line = reason_line
+        try:
+            while len(text_line) > 1 and f_reason.measure(text_line) > max_reason_w:
+                text_line = text_line[:-2] + "…"
+        except Exception:
+            pass
+        try:
+            label_w = float(f_label.measure(view["label"]))
+        except Exception:
+            label_w = 0.0
+        try:
+            reason_w = float(f_reason.measure(text_line))
+        except Exception:
+            reason_w = 0.0
+        card_w = max(dot_w + 6.0 + label_w, reason_w) + 2 * pad_x
+        card_h = 2 * pad_y + label_h + reason_h
+        view_top, view_bottom = getattr(self, "_view", (0, 0))
+        if not view_bottom:
+            view_bottom = int(getattr(self._geo, "height", 0) or 0) or 400
+        x0 = max(8.0, min(float(ax0), float(geo_w) - 8.0 - card_w))
+        y0 = float(ay0) - 6.0 - card_h
+        if y0 < float(view_top) + 4.0:
+            y0 = float(ay1) + 6.0          # 上方放不下 → 翻到胶囊下方
+        y0 = max(float(view_top) + 4.0,
+                 min(y0, float(view_bottom) - 4.0 - card_h))
+        x1, y1 = x0 + card_w, y0 + card_h
+        try:
+            c.create_polygon(self._rounded_points(x0, y0, x1, y1, 10, 4),
+                             fill="#16202c", outline="#2a3546", smooth=True,
+                             tags=("deliverytip",))
+            ly = y0 + pad_y + label_h / 2.0
+            c.create_oval(x0 + pad_x, ly - 3.0, x0 + pad_x + dot_w, ly + 3.0,
+                          fill=view["color"], outline="", tags=("deliverytip",))
+            self.text.draw(x0 + pad_x + dot_w + 6.0, ly, view["label"], anchor="w",
+                           fill=view["color"], size=10, tags=("deliverytip",),
+                           adapt=False, per_char=False)
+            ry = y0 + pad_y + label_h + reason_h / 2.0
+            self.text.draw(x0 + pad_x, ry, text_line, anchor="w", fill="#dfe9f6",
+                           size=9, tags=("deliverytip",), adapt=False, per_char=False)
+            c.tag_raise("deliverytip")
         except Exception:
             pass
 
@@ -2569,6 +2686,8 @@ class LiveGlass:
         return "break"
 
     def _wheel(self, e):
+        # 滚轮一动就收掉回执提示卡（哪怕这一格滚不动；提示卡不能留在已滚走的锚点上）
+        self._hide_delivery_tip()
         n = getattr(self, "_notif", None)
         if self._collapsed and n and n.get("overflow"):
             bx0, by0, bx1, by1 = n["bubble"]
@@ -3821,6 +3940,8 @@ class LiveGlass:
     def _collapse_to_strip(self):
         if self._collapsed:
             return
+        self._hide_delivery_tip()     # 收起不留悬挂的提示卡
+        self._hits.set_list("sendstate", [])   # 收起态不设胶囊入口
         self._clear_sel()
         self._sync_pos()
         extra = getattr(self, "_input_extra", 0)
@@ -3860,6 +3981,7 @@ class LiveGlass:
     def _expand_from_strip(self):
         if not getattr(self, "_strip_active", False):
             return
+        self._hide_delivery_tip()
         self._strip_active = False
         self._collapsed = False
         if self._strip is not None:
@@ -3908,6 +4030,7 @@ class LiveGlass:
     def _toggle_collapse_tk(self, _event=None):
         # 旧 Tk 折叠路径（抓屏玻璃条）。DSH_SEE_LAYERED_STRIP=0 时回退到这里。
         # 收起/展开会换一整套画布，气泡选区不再对应任何字：先清掉（2026-11-10）
+        self._hide_delivery_tip()
         self._clear_sel()
         # 2026-12-06：「关联变更」展开条整块删掉了，折叠时没有输入行要收。
         # 收起前先把改名输入框收掉：它会作为 canvas window item 悬在标题上，
@@ -3934,7 +4057,7 @@ class LiveGlass:
             # `jump` 一并清：「回到最新」只在展开态画，但 `_press` 先判命中再判状态 ——
             # 留着它，收起态里点在预览气泡的那块地方就会去调 `_jump_to_latest`
             # （2026-12-10 实报：底栏被画进气泡正文的来源之一）
-            self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img"))
+            self._hits.clear(("history", "jump", "collapse", "btn", "img", "notif_img", "sendstate"))
             # 先换成折叠尺寸的几何，再按它裁上一帧，否则圆角遮罩还是整窗高度
             self._set_geometry(Geometry.for_size(self._geo.width, collapsed_height()))
             _two_win = self._two_window_enabled()
@@ -6314,10 +6437,13 @@ class LiveGlass:
         c = self.canvas
         view_top, view_bottom = self._view
         scroll = getattr(self, "_scroll_px", 0)
+        self._hide_delivery_tip()     # 重绘 / 重排先收提示卡（不让它留在已滚走的锚点上）
         self._load_delivered()        # ③ 行内小胶囊的依据（stat 一下，变了才重读）
         self._hits.set_list("btn", [])
         self._hits.set_list("img", [])
         self._hits.set_list("bubble", [])   # 气泡整块 → entry（右键菜单命中用，2026-11-06）
+        self._hits.set_list("sendstate", [])  # 可点投递胶囊：每帧重建，旧坐标不残留
+        self._send_rects = {}
         self._hits.put("collapse", None)
         # 文字选择的几何：这次真的画出来的行 + 每行在消息展示文本里的偏移。
         # 只收画出来的行，命中判定才不会选到视口外、看不见的字。
@@ -6546,6 +6672,13 @@ class LiveGlass:
                     self._hits.add("btn",
                                    (tri_cx - 16, tri_cy - 14, tri_cx + 16, tri_cy + 14),
                                    e["key"])
+        # 受控截图：把指定 at 的投递提示卡钉在打开态（重绘后也重开；正常运行为空）
+        pin = getattr(self, "_delivery_tip_pin", "")
+        if pin and not getattr(self, "_collapsed", False) and not getattr(self, "_hidden", False):
+            rect = getattr(self, "_send_rects", {}).get(pin)
+            if rect:
+                self._delivery_tip = pin
+                self._draw_delivery_tip(pin, rect)
 
     def _redraw_bubbles(self) -> None:
         """滚动专用：只重建气泡/文字图元，不碰几何、底图和输入框。"""
@@ -13962,7 +14095,11 @@ class LiveGlass:
         try:
             mode = self._edge_at(e.x, e.y)
             # 悬停在气泡文字上换成 I 型光标：提示"这里能拖选"（2026-11-10）
-            if not mode and self._sel_line_at(e.x, e.y) is not None:
+            # 悬停在可点的投递胶囊上换成手形（提示「可以点开看原因」，2026-12-24）
+            _tip_hit = self._hits.pick("sendstate", e.x, e.y)[0]
+            if not mode and _tip_hit:
+                self.canvas.config(cursor="hand2")
+            elif not mode and self._sel_line_at(e.x, e.y) is not None:
                 self.canvas.config(cursor="xterm")
             else:
                 self.canvas.config(cursor=self._cursor_for(mode))
@@ -13976,6 +14113,7 @@ class LiveGlass:
     def _toggle_expand(self, key) -> None:
         """点气泡右下角的「展开 / 收回」：一次只展开一条，收起后回到两行摘要。"""
         # 展开/收回会换成"整条 vs 两行摘要"两种展示文本，旧偏移不再对应同一段字
+        self._hide_delivery_tip()
         self._clear_sel()
         if str(self._expanded) == str(key):
             self._collapse_expanded()        # 收回：回到展开前的位置
@@ -14006,6 +14144,7 @@ class LiveGlass:
         """
         if self._expanded is None:
             return False
+        self._hide_delivery_tip()
         self._clear_sel()
         self._expanded = None
         self._expand_offset = 0
@@ -14048,6 +14187,14 @@ class LiveGlass:
         # 垫板不会自己动，见 `_raise_strip_pair`）。
         self._raise_strip_pair()
         self._close_img_menu()
+        # 投递状态胶囊：整枚胶囊是命中区（只有 failed/unknown 带原因时才有）→ 开/关提示卡。
+        # 必须在任何拖动 / 选中 / 输入判定之前处理并 return，不设 `_drag_target`。
+        _tip_hit, _tip_key = self._hits.pick("sendstate", e.x, e.y)
+        if (_tip_hit and not getattr(self, "_collapsed", False)
+                and not getattr(self, "_hidden", False)):
+            self._toggle_delivery_tip(_tip_key)
+            return
+        self._hide_delivery_tip()     # 点别处：先收掉上次的提示卡
         # 点在主窗上 = 点在设置卡外面（卡片是独立 Toplevel，命中不会走到这儿）。
         # 卡片自己不绑 FocusOut 自动关（那样会「闪一下就没了」），靠这一条收。
         # **但点在标题栏那颗【本插件设置】上不算"外面"**：那一下要留给下面那个 toggle
@@ -14366,6 +14513,9 @@ class LiveGlass:
         **不关整窗**（2026-11-30 定：没必要让 Esc 关悬浮窗；关窗只走标题栏 ✕）。
         设置卡自己绑了 Esc（卡片是独立 Toplevel）。
         """
+        if getattr(self, "_delivery_tip", None) is not None:
+            self._hide_delivery_tip()
+            return "break"
         if self._clear_sel():
             return "break"
         if self._viewer_alive():
@@ -14393,6 +14543,8 @@ class LiveGlass:
         self.root.bind("<Control-Insert>", self._copy_selection)
         self.root.bind("<Motion>", self._hover, add="+")
         self.root.bind("<Leave>", self._leave, add="+")
+        # 点到窗外（窗失焦）也收掉投递提示卡（2026-12-24）；不拦截，照常冒泡
+        self.root.bind("<FocusOut>", lambda _e: self._hide_delivery_tip(), add="+")
         self.root.bind("<ButtonPress-1>", self._press, add="+")
         self.root.bind("<Button-3>", self._img_menu_open, add="+")
         self.root.bind("<B1-Motion>", self._motion, add="+")

@@ -152,28 +152,88 @@ export function pendingStartupEntries(raw, { cutoff = 0 } = {}) {
 }
 
 /**
- * **投递回执**：`~/.dsh/see-now/delivered.jsonl`，一行一条 `{at, ok}`。
+ * **投递回执**：`~/.dsh/see-now/delivered.jsonl`，一行一条
+ * `{at, state, reason?, ok, t}`（`state` 为 `delivered` / `failed` / `unknown`）。
  *
  * 为什么要单独一个文件：`chat.jsonl` 是**只追加的对话记录**，而"这条最终投没投出去"
  * 是**事后才有的状态**（窗口发出去时还不知道）。回写原记录要改写文件，代价和风险都大；
  * 追加一份回执、窗口按 `at` 对账，简单且不会破坏对话顺序。
  *
- * 窗口据此把气泡时间戳左边的「● 发送中」换成「● 已送达」/「● 发送失败」
- * （2026-11-06 用户要求 ③）。
+ * 窗口据此把气泡时间戳左边的胶囊换成「已送达 / 发送失败 / 结果待核」
+ * （2026-11-06 用户要求 ③；2026-12-24 三态细分）。
+ * `ok` 仍继续写（= `state === 'delivered'`），给还没重开的旧窗口兜底：旧读法把缺 `ok`
+ * 的记录当已送达。
  */
 export function deliveredFile(env = process.env) {
   return join(chatDir(env), 'delivered.jsonl');
 }
 
-/** 记一条回执。`at` 是用户消息在 `chat.jsonl` 里的时间戳（同一把钥匙）。 */
-export function markDelivered(at, ok = true, env = process.env) {
+export const DELIVERY_STATES = Object.freeze(['delivered', 'failed', 'unknown']);
+
+/**
+ * 把 `wakeSession` / `wakeWithRetry` / `raceWake` 的返回结果归一成回执三态。
+ *
+ * 判定规则：
+ *   - `ok === true` → `delivered`
+ *   - `queued === true` / `reason === 'flush-failed'` / `reason === 'timeout'` → `unknown`
+ *   - 其余 `ok === false` → `failed`
+ *
+ * `queued` / `flush-failed` 时消息已进宿主收件箱，只是没确认落盘；`timeout` 时底层可能
+ * 已经送达。这两种都**不能**写成失败——窗口画成红色会诱导用户重发，而重发可能双投。
+ *
+ * @param {{ok?:boolean, reason?:string|null, queued?:boolean}|null|undefined} result
+ * @returns {{state:'delivered'|'failed'|'unknown', reason:string|null}}
+ */
+export function deliveryOutcome(result) {
+  const r = result ?? {};
+  if (r.ok === true) return { state: 'delivered', reason: null };
+  const raw = r.reason == null ? '' : String(r.reason).trim().slice(0, 160);
+  const reason = raw || 'unknown';
+  if (r.queued === true || reason === 'flush-failed' || reason === 'timeout') {
+    return { state: 'unknown', reason };
+  }
+  return { state: 'failed', reason };
+}
+
+/**
+ * 记一条回执。`at` 是用户消息在 `chat.jsonl` 里的时间戳（同一把钥匙）。
+ *
+ * 兼容旧调用：
+ *   - `markDelivered(at, true/false)` → `delivered` / `failed`（旧布尔语义）
+ *   - `markDelivered(at, ok, env)`（旧第三参是 env 对象）仍认
+ * 新调用：`markDelivered(at, 'unknown', 'flush-failed')`。
+ * 非法 `state` 直接不写；回执写不进去绝不影响投递本身。
+ *
+ * @param {number|string} at
+ * @param {boolean|'delivered'|'failed'|'unknown'} [stateOrOk]
+ * @param {string|object|null} [reason]
+ * @param {object} [env]
+ * @returns {boolean} 是否真的写入了一行
+ */
+export function markDelivered(at, stateOrOk = true, reason = null, env = process.env) {
+  // 旧签名是 markDelivered(at, ok, env)：第三参传入对象（env）时按兼容处理
+  if (reason && typeof reason === 'object') { env = reason; reason = null; }
   const key = Number(at);
-  if (!Number.isFinite(key) || key <= 0) return;
+  if (!Number.isFinite(key) || key <= 0) return false;
+  let state;
+  if (stateOrOk === true) state = 'delivered';
+  else if (stateOrOk === false) state = 'failed';
+  else if (typeof stateOrOk === 'string' && DELIVERY_STATES.includes(stateOrOk)) state = stateOrOk;
+  else return false;   // state 不在白名单：不写，宁缺勿错
+  const rec = { at: key, state };
+  if (state !== 'delivered') {
+    const why = reason == null ? '' : String(reason).trim().slice(0, 160);
+    rec.reason = why || 'unknown';
+  }
+  rec.ok = state === 'delivered';
+  rec.t = Date.now();
   try {
     mkdirSync(chatDir(env), { recursive: true });
-    appendFileSync(deliveredFile(env),
-      `${JSON.stringify({ at: key, ok: Boolean(ok), t: Date.now() })}\n`, 'utf8');
-  } catch { /* 回执写不进去不能影响投递本身 */ }
+    appendFileSync(deliveredFile(env), `${JSON.stringify(rec)}\n`, 'utf8');
+    return true;
+  } catch { /* 回执写不进去不能影响投递本身 */
+    return false;
+  }
 }
 
 /**
